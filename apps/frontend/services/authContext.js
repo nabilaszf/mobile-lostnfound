@@ -1,193 +1,183 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { supabase } from './supabase';
-import { api } from './api';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { api, setUnauthorizedListener } from './api';
+import { NetworkException, UnauthorizedException } from './errors';
+import {
+  ReadCacheStorage,
+  TokenStorage,
+  UserSnapshotStorage,
+  WriteQueueStorage,
+} from './storage';
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
-  const [session, setSession] = useState(null);
+  const [status, setStatus] = useState('restoring'); // 'restoring' | 'authenticated' | 'unauthenticated'
   const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
   const [token, setToken] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState('');
 
-  // Load profile helper
-  const fetchProfile = async (userId) => {
-    try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
-
-      if (!error && data) {
-        setProfile(data);
-      } else {
-        setProfile(null);
-      }
-    } catch (err) {
-      console.warn('Error fetching profile:', err.message);
-    }
-  };
-
-  useEffect(() => {
-    // 1. Check active session on mount
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      setToken(session?.access_token ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      }
-      setIsLoading(false);
-    });
-
-    // 2. Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, newSession) => {
-        setSession(newSession);
-        setUser(newSession?.user ?? null);
-        setToken(newSession?.access_token ?? null);
-
-        if (newSession?.user) {
-          await fetchProfile(newSession.user.id);
-        } else {
-          setProfile(null);
-        }
-        setIsLoading(false);
-      }
-    );
-
-    return () => {
-      subscription?.unsubscribe();
-    };
+  const clearSessionPreserveQueue = useCallback(async (notice = '') => {
+    await Promise.all([
+      TokenStorage.clear(),
+      UserSnapshotStorage.clear(),
+      ReadCacheStorage.clear(),
+    ]);
+    setToken(null);
+    setUser(null);
+    setStatus('unauthenticated');
+    if (notice) setSessionExpiredNotice(notice);
   }, []);
 
-  const login = async (email, password) => {
-    setIsLoading(true);
-    try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
+  const persistSession = useCallback(async (nextToken, nextUser) => {
+    await Promise.all([
+      TokenStorage.set(nextToken),
+      UserSnapshotStorage.set(nextUser),
+    ]);
+    setToken(nextToken);
+    setUser(nextUser);
+    setStatus('authenticated');
+    setSessionExpiredNotice('');
+  }, []);
 
-      if (error) throw error;
+  useEffect(() => {
+    setUnauthorizedListener(() => {
+      clearSessionPreserveQueue('Sesi berakhir (401). Silakan masuk kembali.');
+    });
+    return () => setUnauthorizedListener(null);
+  }, [clearSessionPreserveQueue]);
 
-      setSession(data.session);
-      setUser(data.user);
-      setToken(data.session.access_token);
-      await fetchProfile(data.user.id);
+  useEffect(() => {
+    let active = true;
 
-      return { success: true };
-    } catch (err) {
-      return { success: false, error: err.message || 'Email atau kata sandi tidak cocok' };
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const register = async (email, password, fullName, phoneNumber) => {
-    setIsLoading(true);
-    try {
-      // 1. Sign up user via Supabase
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: {
-            full_name: fullName,
-            phone_number: phoneNumber,
-          },
-        },
-      });
-
-      if (error) throw error;
-
-      // 2. Ensure profile inserted if user was created
-      if (data.user) {
-        try {
-          await supabase.from('profiles').upsert({
-            id: data.user.id,
-            full_name: fullName,
-            phone_number: phoneNumber || '',
-            updated_at: new Date().toISOString(),
-          });
-        } catch (profileErr) {
-          console.warn('Profile upsert note:', profileErr?.message);
+    async function restoreSession() {
+      try {
+        const storedToken = await TokenStorage.get();
+        if (!storedToken) {
+          if (active) setStatus('unauthenticated');
+          return;
         }
-      }
 
-      // 3. Check for active session
-      let activeSession = data.session;
+        const cachedUser = await UserSnapshotStorage.get();
+        if (active && cachedUser) {
+          setToken(storedToken);
+          setUser(cachedUser);
+        }
 
-      // If no session returned (common with Supabase defaults), try immediate sign in
-      if (!activeSession) {
         try {
-          const signInRes = await supabase.auth.signInWithPassword({
-            email,
-            password,
-          });
-          if (signInRes.data?.session) {
-            activeSession = signInRes.data.session;
+          const me = await api.getMe(storedToken, { skipUnauthorizedHook: true });
+          if (active && me) {
+            await persistSession(storedToken, me);
           }
-        } catch (autoLoginErr) {
-          console.log('Immediate login note:', autoLoginErr?.message);
+        } catch (err) {
+          if (!active) return;
+          if (err instanceof UnauthorizedException) {
+            await clearSessionPreserveQueue('Sesi Anda telah kedaluwarsa. Silakan masuk kembali.');
+          } else if (err instanceof NetworkException && cachedUser) {
+            setStatus('authenticated');
+          } else if (!cachedUser) {
+            setStatus('unauthenticated');
+          }
         }
+      } catch {
+        if (active) setStatus('unauthenticated');
       }
+    }
 
-      if (activeSession) {
-        setSession(activeSession);
-        setUser(activeSession.user);
-        setToken(activeSession.access_token);
-        if (activeSession.user) {
-          await fetchProfile(activeSession.user.id);
-        }
-        return { success: true, autoLogin: true };
+    restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [clearSessionPreserveQueue, persistSession]);
+
+  const login = async (email, password) => {
+    try {
+      const data = await api.login({ email, password });
+      if (!data?.token || !data?.user) {
+        return { success: false, error: 'Respons login tidak lengkap.' };
       }
-
-      // If email confirmation is required by Supabase project settings
-      return { success: true, autoLogin: false, requiresLogin: true, email };
+      await persistSession(data.token, data.user);
+      return { success: true, user: data.user };
     } catch (err) {
-      return { success: false, error: err.message || 'Registrasi gagal' };
-    } finally {
-      setIsLoading(false);
+      return {
+        success: false,
+        error: err?.message || 'Email atau kata sandi tidak cocok.',
+        fieldErrors: err?.fieldErrors || null,
+      };
     }
   };
 
-  const logout = async () => {
-    setIsLoading(true);
+  const register = async (payload) => {
     try {
-      await supabase.auth.signOut();
-      setSession(null);
-      setUser(null);
-      setProfile(null);
-      setToken(null);
+      const data = await api.register(payload);
+      if (data?.token && data?.user) {
+        await persistSession(data.token, data.user);
+        return { success: true, autoLogin: true, user: data.user };
+      }
+      return { success: true, autoLogin: false, email: payload.email };
     } catch (err) {
-      console.warn('Logout error:', err.message);
-    } finally {
-      setIsLoading(false);
+      return {
+        success: false,
+        error: err?.message || 'Registrasi gagal.',
+        fieldErrors: err?.fieldErrors || null,
+      };
+    }
+  };
+
+  const updateProfile = async (payload) => {
+    if (!token) {
+      return { success: false, error: 'Sesi tidak ditemukan.' };
+    }
+    try {
+      const updated = await api.updateMe(payload, token);
+      if (updated) {
+        await persistSession(token, updated);
+      }
+      return { success: true, user: updated };
+    } catch (err) {
+      return {
+        success: false,
+        error: err?.message || 'Gagal memperbarui profil.',
+        fieldErrors: err?.fieldErrors || null,
+      };
     }
   };
 
   const refreshProfile = async () => {
-    if (user?.id) {
-      await fetchProfile(user.id);
+    if (!token) return null;
+    try {
+      const me = await api.getMe(token);
+      if (me) {
+        await persistSession(token, me);
+      }
+      return me;
+    } catch {
+      return null;
+    }
+  };
+
+  const logout = async ({ clearQueue = false } = {}) => {
+    await clearSessionPreserveQueue('');
+    if (clearQueue) {
+      await WriteQueueStorage.clear();
     }
   };
 
   return (
     <AuthContext.Provider
       value={{
-        session,
+        status,
         user,
-        profile,
+        profile: user,
         token,
-        isLoading,
-        isAuthenticated: !!user,
+        isLoading: status === 'restoring',
+        isAuthenticated: status === 'authenticated' && !!user && !!token,
+        sessionExpiredNotice,
+        clearSessionExpiredNotice: () => setSessionExpiredNotice(''),
         login,
         register,
-        logout,
+        updateProfile,
         refreshProfile,
+        logout,
       }}
     >
       {children}

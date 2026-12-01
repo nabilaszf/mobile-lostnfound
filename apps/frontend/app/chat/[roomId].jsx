@@ -1,466 +1,301 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  StyleSheet,
-  Text,
   View,
+  Text,
   FlatList,
   TextInput,
   TouchableOpacity,
-  SafeAreaView,
+  StyleSheet,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
-  Image,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../../services/supabase';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import { ArrowLeft, Send, Lock, RefreshCw } from 'lucide-react-native';
+import { useAppTheme, SPACING, RADII, MIN_TOUCH_SIZE, TYPOGRAPHY } from '../../constants/theme';
 import { api } from '../../services/api';
+import { ConflictException } from '../../services/errors';
 import { useAuth } from '../../services/authContext';
+import { useNetworkSync } from '../../services/networkSyncContext';
+import { useToast } from '../../services/toastContext';
 
 export default function ChatRoomScreen() {
   const { roomId } = useLocalSearchParams();
   const router = useRouter();
+  const { colors } = useAppTheme();
   const { user, token } = useAuth();
+  const { isOnline } = useNetworkSync();
+  const { showToast } = useToast();
 
+  const [room, setRoom] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [inputText, setInputText] = useState('');
-  const [roomInfo, setRoomInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [draft, setDraft] = useState('');
+  const listRef = useRef(null);
 
-  const flatListRef = useRef(null);
+  const loadMessages = useCallback(
+    async (silent = false) => {
+      if (!token || !roomId) return;
+      if (!silent) setLoading(true);
+      try {
+        const res = await api.getRoomMessages(roomId, token);
+        const data = res?.data;
+        const msgList = Array.isArray(data?.messages) ? data.messages : Array.isArray(data) ? data : [];
+        const nextRoom = res?.room || data?.room || null;
+        if (nextRoom) setRoom(nextRoom);
+        setMessages(msgList);
+        const status = nextRoom?.item?.status || nextRoom?.itemStatus;
+        if (status === 'resolved' || status === 'cancelled') {
+          setLocked(true);
+        }
+      } catch (err) {
+        if (!silent) showToast(err?.message || 'Gagal memuat pesan.', 'error');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [roomId, token, showToast]
+  );
 
-  // 1. Fetch initial room info and history
-  const loadMessages = useCallback(async () => {
+  useFocusEffect(
+    useCallback(() => {
+      loadMessages(false);
+      const timer = setInterval(() => {
+        if (isOnline) loadMessages(true);
+      }, 6000);
+      return () => clearInterval(timer);
+    }, [loadMessages, isOnline])
+  );
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+    }
+  }, [messages.length]);
+
+  const handleSend = async () => {
+    const text = draft.trim();
+    if (!text || sending || locked || !token) return;
+    setSending(true);
     try {
-      setLoading(true);
-      const res = await api.getRoomMessages(roomId, token);
-      setMessages(res.data || []);
-      if (res.room) {
-        setRoomInfo(res.room);
+      const res = await api.sendMessageHttp(roomId, text, token);
+      const created = res?.data;
+      setDraft('');
+      if (created?.id) {
+        setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+      } else {
+        loadMessages(true);
       }
     } catch (err) {
-      console.warn('Error loading room messages:', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [roomId, token]);
-
-  useEffect(() => {
-    if (roomId) {
-      loadMessages();
-    }
-  }, [roomId, loadMessages]);
-
-  // 2. Real-time Subscription via Supabase Channel
-  useEffect(() => {
-    if (!roomId) return;
-
-    const channel = supabase
-      .channel(`chat_room:${roomId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'chat_messages',
-          filter: `room_id=eq.${roomId}`,
-        },
-        async (payload) => {
-          const newMsg = payload.new;
-
-          setMessages((prev) => {
-            const exists = prev.some((m) => m.id === newMsg.id);
-            if (exists) return prev;
-            return [...prev, newMsg];
-          });
-
-          setTimeout(() => {
-            flatListRef.current?.scrollToEnd({ animated: true });
-          }, 100);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [roomId]);
-
-  // 3. Send Message
-  const handleSend = async () => {
-    const text = inputText.trim();
-    if (!text || sending) return;
-
-    setInputText('');
-    setSending(true);
-
-    try {
-      const sentMsg = await api.sendMessage(roomId, text, token);
-      setMessages((prev) => {
-        const exists = prev.some((m) => m.id === sentMsg?.id);
-        if (exists) return prev;
-        return [...prev, sentMsg];
-      });
-
-      setTimeout(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-      }, 100);
-    } catch (err) {
-      console.error('Failed to send message:', err);
-      setInputText(text);
+      if (err instanceof ConflictException || err?.status === 409) {
+        setLocked(true);
+        showToast('Percakapan telah dikunci karena status barang selesai/dibatalkan.', 'info');
+      } else {
+        showToast(err?.message || 'Gagal mengirim pesan.', 'error');
+      }
     } finally {
       setSending(false);
     }
   };
 
-  const otherUser = roomInfo?.other_user || {};
-  const relatedItem = roomInfo?.item || {};
+  const formatClock = (iso) => {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  };
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top Navbar */}
-      <View style={styles.topBar}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
-        </TouchableOpacity>
-
-        {relatedItem.image_url ? (
-          <Image source={{ uri: relatedItem.image_url }} style={styles.itemThumb} />
-        ) : (
-          <View style={styles.itemThumbPlaceholder}>
-            <Ionicons
-              name={relatedItem.type === 'lost' ? 'search-outline' : 'cube-outline'}
-              size={18}
-              color="#2563EB"
-            />
-          </View>
-        )}
-
-        <View style={styles.headerInfo}>
-          <Text style={styles.otherUserName} numberOfLines={1}>
-            {otherUser.full_name || 'Lawan Bicara'}
-          </Text>
-          <Text style={styles.headerItemTitle} numberOfLines={1}>
-            {relatedItem.title || 'Barang Terkait'}
-          </Text>
-        </View>
-
-        {relatedItem.id ? (
-          <TouchableOpacity
-            style={styles.viewItemBtn}
-            onPress={() => router.push(`/item/${relatedItem.id}`)}
-          >
-            <Ionicons name="open-outline" size={14} color="#2563EB" style={{ marginRight: 4 }} />
-            <Text style={styles.viewItemText}>Lihat</Text>
+    <View style={[styles.root, { backgroundColor: colors.surfaceDark }]}>
+      <SafeAreaView edges={['top']} style={styles.topSafe}>
+        <View style={styles.headerRow}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn} hitSlop={8}>
+            <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
           </TouchableOpacity>
-        ) : null}
-      </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {room?.item?.title || room?.itemTitle || 'Ruang Obrolan'}
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              HTTP Sync 6s • {locked ? 'Terkunci' : isOnline ? 'Online' : 'Offline'}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => loadMessages(false)} style={styles.iconBtn} hitSlop={8}>
+            <RefreshCw size={16} color="#FFFFFF" strokeWidth={2} />
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
 
-      {/* Messages List */}
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        style={[styles.sheet, { backgroundColor: colors.surfaceCard }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         {loading ? (
-          <View style={styles.centerContainer}>
-            <ActivityIndicator size="large" color="#2563EB" />
-            <Text style={styles.loadingText}>Memuat pesan...</Text>
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={colors.text} />
           </View>
         ) : (
           <FlatList
-            ref={flatListRef}
+            ref={listRef}
             data={messages}
-            keyExtractor={(item, index) => item.id || `msg-${index}`}
-            contentContainerStyle={styles.messagesList}
-            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: false })}
-            renderItem={({ item: msg }) => {
-              const isMine = msg.sender_id === user?.id;
+            keyExtractor={(item, idx) => String(item.id || idx)}
+            contentContainerStyle={styles.msgList}
+            ListEmptyComponent={
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                Belum ada pesan. Mulailah percakapan untuk koordinasi barang.
+              </Text>
+            }
+            renderItem={({ item }) => {
+              if (item.isSystemMessage) {
+                return (
+                  <View style={styles.sysWrap}>
+                    <View style={[styles.sysLine, { backgroundColor: colors.border }]} />
+                    <Text style={[styles.sysText, { color: colors.textMuted }]}>
+                      {item.message}
+                    </Text>
+                    <View style={[styles.sysLine, { backgroundColor: colors.border }]} />
+                  </View>
+                );
+              }
 
+              const mine = item.senderId === user?.id;
               return (
-                <View
-                  style={[
-                    styles.messageRow,
-                    isMine ? styles.myMessageRow : styles.otherMessageRow,
-                  ]}
-                >
+                <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
                   <View
                     style={[
                       styles.bubble,
-                      isMine ? styles.myBubble : styles.otherBubble,
+                      mine
+                        ? { backgroundColor: colors.surfaceDark }
+                        : { backgroundColor: colors.surfaceSubtle, borderColor: colors.border, borderWidth: 1 },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.messageText,
-                        isMine ? styles.myMessageText : styles.otherMessageText,
-                      ]}
-                    >
-                      {msg.message}
+                    <Text style={[styles.bubbleText, { color: mine ? '#FFFFFF' : colors.text }]}>
+                      {item.message}
                     </Text>
-                    <Text
-                      style={[
-                        styles.timeText,
-                        isMine ? styles.myTimeText : styles.otherTimeText,
-                      ]}
-                    >
-                      {msg.created_at
-                        ? new Date(msg.created_at).toLocaleTimeString('id-ID', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : ''}
+                    <Text style={[styles.bubbleTime, { color: mine ? '#A3A3A3' : colors.textMuted }]}>
+                      {formatClock(item.createdAt)}
                     </Text>
                   </View>
                 </View>
               );
             }}
-            ListEmptyComponent={
-              <View style={styles.emptyContainer}>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons name="chatbubbles-outline" size={32} color="#94A3B8" />
-                </View>
-                <Text style={styles.emptyTitle}>Mulai Percakapan</Text>
-                <Text style={styles.emptySubtitle}>
-                  Kirim pesan untuk berkoordinasi mengenai lokasi dan waktu serah terima barang.
-                </Text>
-              </View>
-            }
           />
         )}
 
-        {/* Input Bar */}
-        <View style={styles.inputBar}>
-          <TextInput
-            style={styles.textInput}
-            placeholder="Tulis pesan..."
-            placeholderTextColor="#94A3B8"
-            value={inputText}
-            onChangeText={setInputText}
-            multiline
-            maxLength={1000}
-          />
-          <TouchableOpacity
-            style={[
-              styles.sendButton,
-              (!inputText.trim() || sending) && styles.sendButtonDisabled,
-            ]}
-            onPress={handleSend}
-            disabled={!inputText.trim() || sending}
-          >
-            {sending ? (
-              <ActivityIndicator color="#FFFFFF" size="small" />
-            ) : (
-              <Ionicons name="send" size={16} color="#FFFFFF" />
-            )}
-          </TouchableOpacity>
-        </View>
+        <SafeAreaView edges={['bottom']} style={[styles.composerSafe, { borderTopColor: colors.border }]}>
+          {locked ? (
+            <View style={[styles.lockedBar, { backgroundColor: colors.surfaceSubtle }]}>
+              <Lock size={15} color={colors.textMuted} strokeWidth={2} />
+              <Text style={[styles.lockedText, { color: colors.textMuted }]}>
+                Percakapan dikunci karena laporan telah selesai atau dibatalkan.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.composerRow}>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                placeholder="Tulis pesan..."
+                placeholderTextColor={colors.textMuted}
+                multiline
+                style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border, color: colors.text }]}
+              />
+              <TouchableOpacity
+                onPress={handleSend}
+                disabled={sending || !draft.trim()}
+                style={[
+                  styles.sendBtn,
+                  { backgroundColor: colors.surfaceDark, opacity: sending || !draft.trim() ? 0.45 : 1 },
+                ]}
+              >
+                {sending ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Send size={18} color="#FFFFFF" strokeWidth={2} />
+                )}
+              </TouchableOpacity>
+            </View>
+          )}
+        </SafeAreaView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  backBtn: {
-    padding: 6,
-    marginRight: 4,
-    borderRadius: 8,
-  },
-  itemThumb: {
+  root: { flex: 1 },
+  topSafe: { paddingHorizontal: SPACING.md, paddingBottom: 14 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 6 },
+  iconBtn: {
     width: 38,
     height: 38,
-    borderRadius: 8,
-    marginRight: 10,
-    backgroundColor: '#F1F5F9',
-  },
-  itemThumbPlaceholder: {
-    width: 38,
-    height: 38,
-    borderRadius: 8,
-    backgroundColor: '#EFF6FF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 10,
+    borderRadius: RADII.full,
+    backgroundColor: '#171717',
     borderWidth: 1,
-    borderColor: '#DBEAFE',
-  },
-  headerInfo: {
-    flex: 1,
-  },
-  otherUserName: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  headerItemTitle: {
-    fontSize: 12,
-    color: '#2563EB',
-    marginTop: 1,
-    fontWeight: '500',
-  },
-  viewItemBtn: {
-    flexDirection: 'row',
+    borderColor: '#262626',
     alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    backgroundColor: '#EFF6FF',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#DBEAFE',
-  },
-  viewItemText: {
-    color: '#2563EB',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  messagesList: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    flexGrow: 1,
-  },
-  centerContainer: {
-    flex: 1,
     justifyContent: 'center',
-    alignItems: 'center',
   },
-  loadingText: {
-    marginTop: 10,
-    color: '#64748B',
+  headerTitle: { ...TYPOGRAPHY.title, color: '#FFFFFF' },
+  headerSub: { ...TYPOGRAPHY.mono, color: '#A3A3A3', marginTop: 2 },
+  sheet: {
+    flex: 1,
+    borderTopLeftRadius: RADII.sheet,
+    borderTopRightRadius: RADII.sheet,
+    overflow: 'hidden',
   },
-  messageRow: {
-    flexDirection: 'row',
-    marginBottom: 8,
-  },
-  myMessageRow: {
-    justifyContent: 'flex-end',
-  },
-  otherMessageRow: {
-    justifyContent: 'flex-start',
-  },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  msgList: { padding: SPACING.md, gap: 10, flexGrow: 1 },
+  emptyText: { ...TYPOGRAPHY.caption, textAlign: 'center', marginTop: 40 },
+  sysWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 6 },
+  sysLine: { flex: 1, height: 1 },
+  sysText: { ...TYPOGRAPHY.micro, textAlign: 'center', maxWidth: '72%' },
+  bubbleRow: { flexDirection: 'row' },
+  rowRight: { justifyContent: 'flex-end' },
+  rowLeft: { justifyContent: 'flex-start' },
   bubble: {
     maxWidth: '78%',
-    borderRadius: 12,
-    paddingHorizontal: 13,
-    paddingTop: 9,
-    paddingBottom: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    gap: 4,
   },
-  myBubble: {
-    backgroundColor: '#2563EB',
-    borderBottomRightRadius: 2,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.15,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  otherBubble: {
-    backgroundColor: '#FFFFFF',
-    borderBottomLeftRadius: 2,
+  bubbleText: { ...TYPOGRAPHY.body },
+  bubbleTime: { ...TYPOGRAPHY.bodyTabular, fontSize: 10, alignSelf: 'flex-end' },
+  composerSafe: { borderTopWidth: 1, padding: SPACING.sm },
+  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  input: {
+    flex: 1,
+    minHeight: MIN_TOUCH_SIZE,
+    maxHeight: 110,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 2,
-    elevation: 1,
+    borderRadius: RADII.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    ...TYPOGRAPHY.body,
   },
-  messageText: {
-    fontSize: 14,
-    lineHeight: 20,
+  sendBtn: {
+    width: MIN_TOUCH_SIZE,
+    height: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  myMessageText: {
-    color: '#FFFFFF',
-  },
-  otherMessageText: {
-    color: '#0F172A',
-  },
-  timeText: {
-    fontSize: 10,
-    marginTop: 3,
-    alignSelf: 'flex-end',
-  },
-  myTimeText: {
-    color: 'rgba(255, 255, 255, 0.75)',
-  },
-  otherTimeText: {
-    color: '#94A3B8',
-  },
-  inputBar: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+  lockedBar: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.md,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
   },
-  textInput: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingTop: 9,
-    paddingBottom: 9,
-    color: '#0F172A',
-    fontSize: 14,
-    maxHeight: 100,
-  },
-  sendButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#2563EB',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  sendButtonDisabled: {
-    backgroundColor: '#E2E8F0',
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 32,
-    marginTop: 80,
-  },
-  emptyIconCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 6,
-  },
-  emptySubtitle: {
-    fontSize: 13,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 18,
-  },
+  lockedText: { ...TYPOGRAPHY.caption, flex: 1 },
 });

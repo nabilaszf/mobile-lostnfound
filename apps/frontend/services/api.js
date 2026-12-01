@@ -1,357 +1,317 @@
-import { supabase } from './supabase';
+import * as ImageManipulator from 'expo-image-manipulator';
+import { resolveMediaUrl } from '../constants/lostNFound';
+import {
+  mapHttpError,
+  NetworkException,
+  UnauthorizedException,
+  ValidationException,
+} from './errors';
+import { ReadCacheStorage } from './storage';
 
-const BACKEND_URL =
+const RAW_BACKEND_URL =
   process.env.EXPO_PUBLIC_BACKEND_URL ||
   process.env.EXPO_PUBLIC_API_URL ||
-  'https://lostnfound-api.vercel.app/api';
+  'https://api-lnf.vercel.app/api';
 
-/**
- * Generic fetch wrapper with auth header
- */
-async function request(endpoint, options = {}, token = null) {
-  const url = `${BACKEND_URL}${endpoint}`;
+export const API_BASE_URL = RAW_BACKEND_URL.replace(/\/+$/, '');
+export const BASE_ORIGIN = API_BASE_URL.replace(/\/api$/i, '');
+export const WS_CHAT_URL =
+  process.env.EXPO_PUBLIC_WS_URL ||
+  `${BASE_ORIGIN.replace(/^http/i, 'ws')}/ws/chat`;
+
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const TARGET_COMPRESSED_BYTES = 500 * 1024;
+
+let onUnauthorizedHandler = null;
+export function setUnauthorizedListener(fn) {
+  onUnauthorizedHandler = fn;
+}
+
+function buildUrl(endpoint, isRoot = false) {
+  const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${isRoot ? BASE_ORIGIN : API_BASE_URL}${path}`;
+}
+
+export async function apiRequest(endpoint, options = {}, token = null, config = {}) {
+  const { isRoot = false, idempotencyKey = null, skipUnauthorizedHook = false } = config;
+  const method = (options.method || 'GET').toUpperCase();
+  const url = buildUrl(endpoint, isRoot);
+
   const headers = {
-    'Content-Type': 'application/json',
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
     ...options.headers,
   };
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let res;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       ...options,
+      method,
       headers,
+      credentials: 'omit',
+      signal: controller.signal,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || `Request failed with status ${res.status}`);
-    }
-    return data;
   } catch (err) {
-    // If backend is unreachable, throw or handle
+    clearTimeout(timer);
+    if (err?.name === 'AbortError') {
+      throw new NetworkException('Permintaan timeout (15s). Periksa koneksi Anda.');
+    }
+    throw new NetworkException('Tidak dapat terhubung ke server.');
+  }
+  clearTimeout(timer);
+
+  const rawText = await res.text();
+  let parsed = null;
+  try {
+    parsed = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (!res.ok || (parsed && parsed.success === false)) {
+    const mapped = mapHttpError(res.status, parsed);
+    if (mapped instanceof UnauthorizedException && !skipUnauthorizedHook && onUnauthorizedHandler) {
+      onUnauthorizedHandler(mapped);
+    }
+    throw mapped;
+  }
+
+  return parsed;
+}
+
+/**
+ * Cache fallback ONLY on NetworkException; never hides 401/403/404/409/422 errors.
+ */
+export async function readWithCache(cacheKey, fetcher) {
+  try {
+    const data = await fetcher();
+    await ReadCacheStorage.set(cacheKey, data).catch(() => {});
+    return { data, isFromCache: false, savedAt: null };
+  } catch (err) {
+    if (err instanceof NetworkException) {
+      const cached = await ReadCacheStorage.get(cacheKey);
+      if (cached) {
+        return { data: cached.data, isFromCache: true, savedAt: cached.saved_at };
+      }
+    }
     throw err;
   }
 }
 
+export async function compressImageUnder500KB(uri) {
+  const attempts = [
+    { width: 1280, compress: 0.75 },
+    { width: 1280, compress: 0.55 },
+    { width: 1024, compress: 0.45 },
+    { width: 800, compress: 0.35 },
+  ];
+
+  let latest = { uri, size: 0, blob: null };
+  for (const step of attempts) {
+    const manipulated = await ImageManipulator.manipulateAsync(
+      uri,
+      [{ resize: { width: step.width } }],
+      { compress: step.compress, format: ImageManipulator.SaveFormat.JPEG }
+    );
+    const blob = await (await fetch(manipulated.uri)).blob();
+    latest = { uri: manipulated.uri, size: blob.size, blob };
+    if (blob.size <= TARGET_COMPRESSED_BYTES) return latest;
+  }
+
+  if (latest.size > MAX_UPLOAD_BYTES) {
+    throw new ValidationException('Ukuran foto melebihi batas 5 MB.', 400, {
+      image: ['Ukuran maksimal 5 MB.'],
+    });
+  }
+  return latest;
+}
+
+export async function uploadItemImage(localUri, token, precompressed = null) {
+  const compressed = precompressed?.blob
+    ? precompressed
+    : await compressImageUnder500KB(localUri);
+
+  if (compressed.size > MAX_UPLOAD_BYTES) {
+    throw new ValidationException('Ukuran foto melebihi batas maksimal 5 MB.');
+  }
+
+  const contentType = 'image/jpeg';
+  const fileName = `item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+
+  const presignRes = await apiRequest(
+    '/items/presigned-upload',
+    {
+      method: 'POST',
+      body: JSON.stringify({ fileName, contentType, fileSize: compressed.size }),
+    },
+    token
+  );
+
+  const presignData = presignRes?.data || presignRes;
+  const uploadUrl = resolveMediaUrl(presignData?.uploadUrl, BASE_ORIGIN);
+  const resolvedPublic = presignData?.publicUrl ?? presignData?.fileUrl ?? presignData?.key;
+  const publicUrl = resolveMediaUrl(resolvedPublic, BASE_ORIGIN);
+
+  if (!uploadUrl || !publicUrl) {
+    throw new NetworkException('Server tidak mengembalikan URL unggah yang valid.');
+  }
+
+  let putRes;
+  try {
+    putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: compressed.blob,
+    });
+  } catch {
+    throw new NetworkException('Gagal mengunggah foto karena jaringan terputus.');
+  }
+
+  if (!putRes.ok) {
+    throw mapHttpError(putRes.status, { error: `Upload foto gagal (HTTP ${putRes.status})` });
+  }
+
+  return publicUrl;
+}
+
 export const api = {
-  // Auth
-  register: (payload) =>
-    request('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  checkHealth: () => apiRequest('/health', { method: 'GET' }, null, { isRoot: true }),
 
-  login: (payload) =>
-    request('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  register: async (payload) => {
+    const res = await apiRequest('/auth/register', { method: 'POST', body: JSON.stringify(payload) });
+    return res?.data || res;
+  },
 
-  getProfile: (token) => request('/auth/me', { method: 'GET' }, token),
+  login: async (payload) => {
+    const res = await apiRequest(
+      '/auth/login',
+      { method: 'POST', body: JSON.stringify(payload) },
+      null,
+      { skipUnauthorizedHook: true }
+    );
+    return res?.data || res;
+  },
 
-  // Items
+  getMe: async (token, options = {}) => {
+    const res = await apiRequest('/auth/me', { method: 'GET' }, token, options);
+    return res?.data || res;
+  },
+
+  updateMe: async (payload, token) => {
+    const res = await apiRequest('/auth/me', { method: 'PATCH', body: JSON.stringify(payload) }, token);
+    return res?.data || res;
+  },
+
   getItems: async (params = {}) => {
-    try {
-      const queryParams = new URLSearchParams();
-      if (params.type) queryParams.append('type', params.type);
-      if (params.category && params.category !== 'Semua') queryParams.append('category', params.category);
-      if (params.search) queryParams.append('search', params.search);
-      if (params.status) queryParams.append('status', params.status);
-      if (params.user_id) queryParams.append('user_id', params.user_id);
+    const qp = new URLSearchParams();
+    if (params.type) qp.append('type', params.type);
+    if (params.status && params.status !== 'all') qp.append('status', params.status);
+    if (params.category && params.category !== 'Semua') qp.append('category', params.category);
+    if (params.location) qp.append('location', params.location);
+    if (params.securityPostId) qp.append('securityPostId', params.securityPostId);
+    if (params.search && params.search.trim()) qp.append('search', params.search.trim());
+    if (params.dateFrom) qp.append('dateFrom', params.dateFrom);
+    if (params.dateTo) qp.append('dateTo', params.dateTo);
+    if (params.page) qp.append('page', String(params.page));
+    if (params.limit) qp.append('limit', String(params.limit));
 
-      const qs = queryParams.toString();
-      const res = await request(`/items${qs ? `?${qs}` : ''}`);
-      return res.data || [];
-    } catch (err) {
-      // Fallback direct to Supabase
-      console.warn('[API Fallback] Fetching items directly from Supabase:', err.message);
-      let query = supabase
-        .from('items')
-        .select(`
-          id,
-          user_id,
-          title,
-          description,
-          category,
-          type,
-          location,
-          image_url,
-          status,
-          created_at,
-          profiles:user_id(id, full_name, phone_number, avatar_url)
-        `)
-        .order('created_at', { ascending: false });
+    const qs = qp.toString();
+    const res = await apiRequest(`/items${qs ? `?${qs}` : ''}`, { method: 'GET' });
+    return {
+      items: Array.isArray(res?.data) ? res.data : [],
+      meta: res?.meta || { page: 1, limit: 12, total: 0, totalPages: 1 },
+    };
+  },
 
-      if (params.type) query = query.eq('type', params.type);
-      if (params.category && params.category !== 'Semua') query = query.eq('category', params.category);
-      if (params.status && params.status !== 'all') query = query.eq('status', params.status);
-      if (params.user_id) query = query.eq('user_id', params.user_id);
-      if (params.search) {
-        query = query.or(
-          `title.ilike.%${params.search}%,description.ilike.%${params.search}%,location.ilike.%${params.search}%`
-        );
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return (data || []).map((item) => ({
-        ...item,
-        contact_info: item.profiles?.phone_number || '',
-      }));
-    }
+  getItemsCached: (params = {}) => {
+    const key = `items_${params.type || 'all'}_${params.status || 'all'}_${params.category || 'all'}_${params.search || ''}_p${params.page || 1}`;
+    return readWithCache(key, () => api.getItems(params));
   },
 
   getItemById: async (id) => {
-    try {
-      const res = await request(`/items/${id}`);
-      return res.data;
-    } catch (err) {
-      const { data, error } = await supabase
-        .from('items')
-        .select(`
-          id,
-          user_id,
-          title,
-          description,
-          category,
-          type,
-          location,
-          image_url,
-          status,
-          created_at,
-          profiles:user_id(id, full_name, phone_number, avatar_url)
-        `)
-        .eq('id', id)
-        .single();
-      if (error) throw error;
-      return {
-        ...data,
-        contact_info: data?.profiles?.phone_number || '',
-      };
-    }
+    const res = await apiRequest(`/items/${id}`, { method: 'GET' });
+    return res?.data || res;
   },
 
-  createItem: async (payload, token) => {
-    try {
-      const res = await request(
-        '/items',
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        },
-        token
-      );
-      return res.data;
-    } catch (err) {
-      console.warn('[API Fallback] Inserting item directly to Supabase:', err.message);
-      const { data: { user } } = await supabase.auth.getUser();
-      const { contact_info, ...cleanPayload } = payload;
-      const { data, error } = await supabase
-        .from('items')
-        .insert([{ ...cleanPayload, user_id: user.id }])
-        .select()
-        .single();
-      if (error) throw error;
-      if (contact_info) {
-        await supabase.from('profiles').update({ phone_number: contact_info }).eq('id', user.id);
-      }
-      return {
-        ...data,
-        contact_info: contact_info || '',
-      };
-    }
+  getItemByIdCached: (id) => readWithCache(`item_${id}`, () => api.getItemById(id)),
+
+  createItem: async (payload, token, idempotencyKey = null) => {
+    const res = await apiRequest(
+      '/items',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+      { idempotencyKey }
+    );
+    return res?.data || res;
   },
 
-  updateItemStatus: async (id, status, token) => {
-    try {
-      const res = await request(
-        `/items/${id}/status`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ status }),
-        },
-        token
-      );
-      return res.data;
-    } catch (err) {
-      const { data, error } = await supabase
-        .from('items')
-        .update({ status, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    }
+  updateItem: async (id, payload, token, idempotencyKey = null) => {
+    const res = await apiRequest(
+      `/items/${id}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+      token,
+      { idempotencyKey }
+    );
+    return res?.data || res;
   },
 
-  deleteItem: async (id, token) => {
-    try {
-      return await request(`/items/${id}`, { method: 'DELETE' }, token);
-    } catch (err) {
-      const { error } = await supabase.from('items').delete().eq('id', id);
-      if (error) throw error;
-      return { success: true };
-    }
+  cancelItem: async (id, token) => {
+    const res = await apiRequest(`/items/${id}`, { method: 'DELETE' }, token);
+    return res?.data || res;
   },
 
-  // Chat
+  getSecurityPosts: async () => {
+    const res = await apiRequest('/security/posts', { method: 'GET' });
+    return Array.isArray(res?.data) ? res.data : [];
+  },
+
+  getSecurityPostsCached: () => readWithCache('security_posts', () => api.getSecurityPosts()),
+
+  getClaimById: async (claimId, token) => {
+    const res = await apiRequest(`/claims/${claimId}`, { method: 'GET' }, token);
+    return res?.data || res;
+  },
+
+  findOrCreateRoom: async (itemId, token) => {
+    const res = await apiRequest(
+      '/chat/rooms',
+      { method: 'POST', body: JSON.stringify({ itemId }) },
+      token
+    );
+    return res?.data || res?.room || res;
+  },
+
   getChatRooms: async (token) => {
-    try {
-      const res = await request('/chat/rooms', { method: 'GET' }, token);
-      return res.data || [];
-    } catch (err) {
-      console.warn('[API Fallback] Fetching rooms directly:', err.message);
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return [];
-      const { data, error } = await supabase
-        .from('chat_rooms')
-        .select(`
-          id,
-          item_id,
-          inquirer_id,
-          owner_id,
-          created_at,
-          items:item_id(id, title, image_url, type, status, location),
-          inquirer:inquirer_id(id, full_name, phone_number, avatar_url),
-          owner:owner_id(id, full_name, phone_number, avatar_url)
-        `)
-        .or(`inquirer_id.eq.${user.id},owner_id.eq.${user.id}`)
-        .order('created_at', { ascending: false });
-
-      if (error) throw error;
-      return (data || []).map((room) => ({
-        ...room,
-        user1_id: room.inquirer_id,
-        user2_id: room.owner_id,
-        other_user: room.inquirer_id === user.id ? room.owner : room.inquirer,
-        item: room.items,
-      }));
-    }
+    const res = await apiRequest('/chat/rooms', { method: 'GET' }, token);
+    return Array.isArray(res?.data) ? res.data : [];
   },
 
-  findOrCreateRoom: async (itemId, targetUserId, token) => {
-    try {
-      const res = await request(
-        '/chat/room',
-        {
-          method: 'POST',
-          body: JSON.stringify({ item_id: itemId, target_user_id: targetUserId }),
-        },
-        token
-      );
-      return res.room;
-    } catch (err) {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error('Harap login terlebih dahulu');
-
-      // Check existing rooms for this item
-      const { data: existingList } = await supabase
-        .from('chat_rooms')
-        .select(`
-          id,
-          item_id,
-          inquirer_id,
-          owner_id,
-          created_at,
-          items:item_id(id, title, image_url, type, status),
-          inquirer:inquirer_id(id, full_name, avatar_url),
-          owner:owner_id(id, full_name, avatar_url)
-        `)
-        .eq('item_id', itemId);
-
-      if (existingList && existingList.length > 0) {
-        const found = existingList.find(
-          (r) =>
-            (r.inquirer_id === user.id && r.owner_id === targetUserId) ||
-            (r.inquirer_id === targetUserId && r.owner_id === user.id)
-        );
-        if (found) {
-          const otherUser = found.inquirer_id === user.id ? found.owner : found.inquirer;
-          return {
-            ...found,
-            user1_id: found.inquirer_id,
-            user2_id: found.owner_id,
-            other_user: otherUser,
-          };
-        }
-      }
-
-      const { data: newRoom, error } = await supabase
-        .from('chat_rooms')
-        .insert([{ item_id: itemId, inquirer_id: user.id, owner_id: targetUserId, created_at: new Date().toISOString() }])
-        .select(`
-          id,
-          item_id,
-          inquirer_id,
-          owner_id,
-          created_at,
-          items:item_id(id, title, image_url, type, status),
-          inquirer:inquirer_id(id, full_name, avatar_url),
-          owner:owner_id(id, full_name, avatar_url)
-        `)
-        .single();
-
-      if (error) throw error;
-      const otherUser = newRoom.inquirer_id === user.id ? newRoom.owner : newRoom.inquirer;
-      return {
-        ...newRoom,
-        user1_id: newRoom.inquirer_id,
-        user2_id: newRoom.owner_id,
-        other_user: otherUser,
-      };
-    }
-  },
+  getChatRoomsCached: (token) => readWithCache('chat_rooms', () => api.getChatRooms(token)),
 
   getRoomMessages: async (roomId, token) => {
-    try {
-      const res = await request(`/chat/rooms/${roomId}/messages`, { method: 'GET' }, token);
-      return res;
-    } catch (err) {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select(`
-          id,
-          room_id,
-          sender_id,
-          message,
-          created_at,
-          profiles:sender_id(id, full_name, avatar_url)
-        `)
-        .eq('room_id', roomId)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-      return { data: data || [] };
+    const res = await apiRequest(`/chat/rooms/${roomId}/messages`, { method: 'GET' }, token);
+    const data = res?.data;
+    if (Array.isArray(data)) {
+      return { messages: data, room: res?.room || null };
     }
+    return {
+      messages: data?.messages || [],
+      room: data?.room || res?.room || null,
+    };
   },
 
-  sendMessage: async (roomId, message, token) => {
-    try {
-      const res = await request(
-        `/chat/rooms/${roomId}/messages`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ message }),
-        },
-        token
-      );
-      return res.data;
-    } catch (err) {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert([{ room_id: roomId, sender_id: user.id, message }])
-        .select(`
-          id,
-          room_id,
-          sender_id,
-          message,
-          created_at,
-          profiles:sender_id(id, full_name, avatar_url)
-        `)
-        .single();
-      if (error) throw error;
-      return data;
-    }
+  sendMessageHttp: async (roomId, message, token) => {
+    const res = await apiRequest(
+      `/chat/rooms/${roomId}/messages`,
+      { method: 'POST', body: JSON.stringify({ message }) },
+      token
+    );
+    return res?.data || res;
   },
 };

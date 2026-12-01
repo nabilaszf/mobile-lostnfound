@@ -1,0 +1,29 @@
+{
+  "name": "LostNFound Monochrome Operational Editorial",
+  "version": "0.4.0",
+  "colors": {
+    "surfaceDark": "#050505",
+    "surfaceCard": "#FFFFFF",
+    "surfaceSubtle": "#FAFAFA",
+    "surfaceMuted": "#F5F5F5",
+    "cta": "#0A0A0A",
+    "border": "#E5E5E5",
+    "borderStrong": "#D4D4D4",
+    "text": "#0A0A0A",
+    "textSecondary": "#404040",
+    "textMuted": "#737373",
+    "textInverse": "#FFFFFF"
+  },
+  "typography": {
+    "ui": "Poppins",
+    "mono": "JetBrainsMono_500Medium"
+  },
+  "radii": {
+    "sheet": 28,
+    "lg": 20,
+    "md": 14,
+    "sm": 10,
+    "full": 999
+  },
+  "icons": "lucide-react-native"
+}

@@ -1,43 +1,48 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
-import { StyleSheet, Platform } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Platform, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MessageSquare, PlusCircle, Search, User } from 'lucide-react-native';
+import { useAppTheme } from '../../constants/theme';
+
+function TabIcon({ Icon, focused, colors }) {
+  return (
+    <View
+      style={{
+        paddingHorizontal: 12,
+        paddingVertical: 4,
+        borderRadius: 999,
+        backgroundColor: focused ? colors.primaryBg : 'transparent',
+      }}
+    >
+      <Icon size={19} color={focused ? colors.primaryText : colors.textMuted} />
+    </View>
+  );
+}
 
 export default function TabsLayout() {
+  const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, Platform.OS === 'ios' ? 20 : 8);
+
   return (
     <Tabs
       screenOptions={{
-        headerStyle: {
-          backgroundColor: '#FFFFFF',
-          borderBottomWidth: 1,
-          borderBottomColor: '#E2E8F0',
-          elevation: 0,
-          shadowOpacity: 0,
-        },
-        headerTintColor: '#0F172A',
-        headerTitleStyle: {
-          fontWeight: '700',
-          fontSize: 18,
-          color: '#0F172A',
-        },
+        headerShown: false,
         tabBarStyle: {
-          backgroundColor: '#FFFFFF',
-          borderTopColor: '#E2E8F0',
+          backgroundColor: colors.canvas,
+          borderTopColor: colors.borderHairline,
           borderTopWidth: 1,
-          height: Platform.OS === 'ios' ? 88 : 64,
-          paddingBottom: Platform.OS === 'ios' ? 24 : 10,
-          paddingTop: 8,
-          elevation: 4,
-          shadowColor: '#000',
-          shadowOffset: { width: 0, height: -2 },
-          shadowOpacity: 0.04,
-          shadowRadius: 6,
+          height: 60 + bottomPad,
+          paddingBottom: bottomPad,
+          paddingTop: 6,
+          elevation: 0,
         },
-        tabBarActiveTintColor: '#2563EB',
-        tabBarInactiveTintColor: '#94A3B8',
+        tabBarActiveTintColor: colors.textPrimary,
+        tabBarInactiveTintColor: colors.textMuted,
         tabBarLabelStyle: {
+          fontFamily: 'Poppins_500Medium',
           fontSize: 11,
-          fontWeight: '600',
           marginTop: 2,
         },
       }}
@@ -45,49 +50,35 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Beranda',
-          tabBarLabel: 'Beranda',
-          tabBarIcon: ({ color, focused, size }) => (
-            <Ionicons name={focused ? 'home' : 'home-outline'} size={size || 22} color={color} />
-          ),
+          title: 'Katalog',
+          tabBarLabel: 'Katalog',
+          tabBarIcon: ({ focused }) => <TabIcon Icon={Search} focused={focused} colors={colors} />,
         }}
       />
       <Tabs.Screen
         name="add-item"
         options={{
-          title: 'Laporkan Barang',
-          tabBarLabel: 'Laporkan',
-          tabBarIcon: ({ color, focused, size }) => (
-            <Ionicons
-              name={focused ? 'add-circle' : 'add-circle-outline'}
-              size={size || 24}
-              color={color}
-            />
-          ),
+          title: 'Lapor',
+          tabBarLabel: 'Lapor',
+          tabBarIcon: ({ focused }) => <TabIcon Icon={PlusCircle} focused={focused} colors={colors} />,
         }}
       />
       <Tabs.Screen
         name="chats"
         options={{
-          title: 'Percakapan',
-          tabBarLabel: 'Pesan',
-          tabBarIcon: ({ color, focused, size }) => (
-            <Ionicons
-              name={focused ? 'chatbubbles' : 'chatbubbles-outline'}
-              size={size || 22}
-              color={color}
-            />
+          title: 'Obrolan',
+          tabBarLabel: 'Obrolan',
+          tabBarIcon: ({ focused }) => (
+            <TabIcon Icon={MessageSquare} focused={focused} colors={colors} />
           ),
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
-          title: 'Akun Saya',
-          tabBarLabel: 'Profil',
-          tabBarIcon: ({ color, focused, size }) => (
-            <Ionicons name={focused ? 'person' : 'person-outline'} size={size || 22} color={color} />
-          ),
+          title: 'Pos & Profil',
+          tabBarLabel: 'Pos & Profil',
+          tabBarIcon: ({ focused }) => <TabIcon Icon={User} focused={focused} colors={colors} />,
         }}
       />
     </Tabs>

@@ -1,358 +1,299 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  StyleSheet,
-  Text,
-  View,
-  TextInput,
-  TouchableOpacity,
-  SafeAreaView,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
-  Image,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react-native';
 import { useAuth } from '../../services/authContext';
+import { useAppTheme } from '../../constants/theme';
 
 export default function LoginScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
-  const { login, isLoading } = useAuth();
+  const { login, sessionExpiredNotice, clearSessionExpiredNotice } = useAuth();
+  const { colors, typography, radii, minTouch } = useAppTheme();
 
   const [email, setEmail] = useState(params.email ? String(params.email) : '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [successNotice, setSuccessNotice] = useState(
-    params.registered ? 'Registrasi berhasil! Silakan masuk dengan kata sandi Anda.' : ''
+    params.registered ? 'Registrasi berhasil. Silakan masuk dengan kata sandi Anda.' : ''
   );
 
-  React.useEffect(() => {
-    if (params.email) {
-      setEmail(String(params.email));
-    }
+  useEffect(() => {
+    if (params.email) setEmail(String(params.email));
     if (params.registered) {
-      setSuccessNotice('Registrasi berhasil! Silakan masuk dengan kata sandi Anda.');
+      setSuccessNotice('Registrasi berhasil. Silakan masuk dengan kata sandi Anda.');
     }
   }, [params.email, params.registered]);
 
   const handleLogin = async () => {
-    if (!email.trim() || !password.trim()) {
-      setErrorMessage('Harap masukkan email dan kata sandi Anda.');
+    const nextErr = {};
+    if (!email.trim()) nextErr.email = ['Email wajib diisi.'];
+    if (!password.trim()) nextErr.password = ['Kata sandi wajib diisi.'];
+    if (Object.keys(nextErr).length > 0) {
+      setFieldErrors(nextErr);
       return;
     }
 
+    setSubmitting(true);
     setErrorMessage('');
-    const res = await login(email.trim(), password);
+    setFieldErrors({});
+    clearSessionExpiredNotice();
+
+    const res = await login(email.trim().toLowerCase(), password);
+    setSubmitting(false);
 
     if (res.success) {
       router.replace('/(tabs)');
     } else {
       setErrorMessage(res.error || 'Email atau kata sandi tidak cocok.');
+      if (res.fieldErrors) setFieldErrors(res.fieldErrors);
     }
   };
 
-  const handleQuickDemo = () => {
-    setEmail('mahasiswa@campus.ac.id');
-    setPassword('campus123456');
-    setErrorMessage('');
-  };
-
   return (
-    <SafeAreaView style={styles.container}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1 }}
-      >
-        <ScrollView contentContainerStyle={styles.scrollContent}>
-          {/* Brand Header */}
-          <View style={styles.header}>
-            <Image
-              source={require('../../assets/images/logo.png')}
-              style={styles.brandLogo}
-              resizeMode="contain"
-            />
-            <Text style={styles.title}>Selamat Datang</Text>
-            <Text style={styles.subtitle}>
-              Masuk ke akun Lost & Found Kampus untuk mencari atau melaporkan barang.
-            </Text>
-          </View>
+    <SafeAreaView edges={['top', 'bottom']} style={[styles.outer, { backgroundColor: colors.outerFrame }]}>
+      <View style={styles.heroHeader}>
+        <View style={[styles.emblem, { backgroundColor: colors.canvas }]}>
+          <ShieldCheck size={26} color={colors.outerFrame} />
+        </View>
+        <Text style={[typography.header, { color: colors.primaryText, marginTop: 10 }]}>
+          Lost & Found Kampus
+        </Text>
+        <Text style={[typography.label, { color: '#A3A3A3', marginTop: 2 }]}>
+          Portal Civitas Akademika
+        </Text>
+      </View>
 
-          {/* Form Card */}
-          <View style={styles.formCard}>
+      <View
+        style={[
+          styles.sheet,
+          {
+            backgroundColor: colors.canvas,
+            borderTopLeftRadius: radii.sheet,
+            borderTopRightRadius: radii.sheet,
+          },
+        ]}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1 }}
+        >
+          <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+            {/* Segmented Pill Switcher */}
+            <View
+              style={[
+                styles.switcher,
+                { backgroundColor: colors.surfaceSubtle, borderRadius: radii.pill },
+              ]}
+            >
+              <View
+                style={[
+                  styles.switchItem,
+                  { minHeight: 44, backgroundColor: colors.primaryBg, borderRadius: radii.pill },
+                ]}
+              >
+                <Text style={[typography.label, { color: colors.primaryText }]}>Masuk Akun</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => router.replace('/(auth)/register')}
+                accessibilityRole="button"
+                style={[styles.switchItem, { minHeight: 44, borderRadius: radii.pill }]}
+              >
+                <Text style={[typography.label, { color: colors.textSecondary }]}>Daftar Civitas</Text>
+              </TouchableOpacity>
+            </View>
+
+            {sessionExpiredNotice ? (
+              <View
+                style={[
+                  styles.alertBox,
+                  { backgroundColor: colors.surfaceMuted, borderColor: colors.borderFocus },
+                ]}
+              >
+                <Text style={[typography.label, { color: colors.textPrimary }]}>
+                  {sessionExpiredNotice}
+                </Text>
+              </View>
+            ) : null}
+
             {successNotice ? (
-              <View style={styles.successBanner}>
-                <Ionicons name="checkmark-circle" size={18} color="#059669" style={{ marginRight: 8 }} />
-                <Text style={styles.successText}>{successNotice}</Text>
+              <View
+                style={[
+                  styles.alertBox,
+                  { backgroundColor: colors.surfaceMuted, borderColor: colors.borderFocus },
+                ]}
+              >
+                <Text style={[typography.label, { color: colors.textPrimary }]}>
+                  {successNotice}
+                </Text>
               </View>
             ) : null}
 
             {errorMessage ? (
-              <View style={styles.errorBanner}>
-                <Ionicons name="alert-circle" size={18} color="#DC2626" style={{ marginRight: 8 }} />
-                <Text style={styles.errorText}>{errorMessage}</Text>
+              <View
+                style={[
+                  styles.alertBox,
+                  { backgroundColor: colors.surfaceMuted, borderColor: colors.borderFocus },
+                ]}
+              >
+                <Text style={[typography.label, { color: colors.textPrimary }]}>
+                  {errorMessage}
+                </Text>
               </View>
             ) : null}
 
-            {/* Email Field */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Email Kampus / Pribadi</Text>
-              <View style={styles.inputWrapper}>
-                <Ionicons name="mail-outline" size={18} color="#94A3B8" style={styles.inputIcon} />
+            <View style={styles.fieldGroup}>
+              <Text style={[typography.eyebrow, { color: colors.textMuted, marginBottom: 6 }]}>
+                EMAIL KAMPUS / TERDAFTAR
+              </Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  {
+                    minHeight: minTouch,
+                    backgroundColor: colors.canvas,
+                    borderColor: fieldErrors.email ? colors.borderFocus : colors.borderHairline,
+                    borderWidth: fieldErrors.email ? 1.5 : 1,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              >
+                <Mail size={17} color={colors.textMuted} style={{ marginRight: 10 }} />
                 <TextInput
-                  style={styles.input}
+                  style={[typography.body, styles.input, { color: colors.textPrimary }]}
                   placeholder="nama@campus.ac.id"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor={colors.textMuted}
                   keyboardType="email-address"
                   autoCapitalize="none"
                   value={email}
                   onChangeText={(val) => {
                     setEmail(val);
-                    if (errorMessage) setErrorMessage('');
+                    setFieldErrors((p) => ({ ...p, email: undefined }));
                   }}
                 />
               </View>
+              {fieldErrors.email ? (
+                <Text style={[typography.label, styles.fieldErr, { borderLeftColor: colors.borderFocus, color: colors.textPrimary }]}>
+                  {fieldErrors.email[0]}
+                </Text>
+              ) : null}
             </View>
 
-            {/* Password Field */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Kata Sandi</Text>
-              <View style={styles.inputWrapper}>
-                <Ionicons name="lock-closed-outline" size={18} color="#94A3B8" style={styles.inputIcon} />
+            <View style={styles.fieldGroup}>
+              <Text style={[typography.eyebrow, { color: colors.textMuted, marginBottom: 6 }]}>
+                KATA SANDI
+              </Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  {
+                    minHeight: minTouch,
+                    backgroundColor: colors.canvas,
+                    borderColor: fieldErrors.password ? colors.borderFocus : colors.borderHairline,
+                    borderWidth: fieldErrors.password ? 1.5 : 1,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              >
+                <Lock size={17} color={colors.textMuted} style={{ marginRight: 10 }} />
                 <TextInput
-                  style={styles.input}
+                  style={[typography.body, styles.input, { color: colors.textPrimary }]}
                   placeholder="Masukkan kata sandi"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor={colors.textMuted}
                   secureTextEntry={!showPassword}
                   value={password}
                   onChangeText={(val) => {
                     setPassword(val);
-                    if (errorMessage) setErrorMessage('');
+                    setFieldErrors((p) => ({ ...p, password: undefined }));
                   }}
                 />
                 <TouchableOpacity
                   onPress={() => setShowPassword(!showPassword)}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                  style={styles.eyeBtn}
                 >
-                  <Ionicons
-                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={20}
-                    color="#94A3B8"
-                  />
+                  {showPassword ? (
+                    <EyeOff size={18} color={colors.textMuted} />
+                  ) : (
+                    <Eye size={18} color={colors.textMuted} />
+                  )}
                 </TouchableOpacity>
               </View>
+              {fieldErrors.password ? (
+                <Text style={[typography.label, styles.fieldErr, { borderLeftColor: colors.borderFocus, color: colors.textPrimary }]}>
+                  {fieldErrors.password[0]}
+                </Text>
+              ) : null}
             </View>
 
-            {/* Submit Button */}
             <TouchableOpacity
-              style={[styles.primaryButton, isLoading && styles.buttonDisabled]}
-              activeOpacity={0.8}
               onPress={handleLogin}
-              disabled={isLoading}
+              disabled={submitting}
+              accessibilityRole="button"
+              style={[
+                styles.primaryBtn,
+                {
+                  minHeight: 52,
+                  backgroundColor: colors.primaryBg,
+                  borderRadius: radii.md,
+                  opacity: submitting ? 0.65 : 1,
+                },
+              ]}
             >
-              {isLoading ? (
-                <ActivityIndicator color="#FFFFFF" size="small" />
+              {submitting ? (
+                <ActivityIndicator color={colors.primaryText} size="small" />
               ) : (
-                <Text style={styles.primaryButtonText}>Masuk ke Akun</Text>
+                <Text style={[typography.title, { color: colors.primaryText, fontSize: 15 }]}>
+                  Masuk ke Akun
+                </Text>
               )}
             </TouchableOpacity>
 
-            {/* Quick Demo Autofill */}
             <TouchableOpacity
-              style={styles.demoButton}
-              activeOpacity={0.7}
-              onPress={handleQuickDemo}
-            >
-              <Ionicons name="flash-outline" size={16} color="#2563EB" style={{ marginRight: 6 }} />
-              <Text style={styles.demoButtonText}>Isi Otomatis Akun Demo</Text>
-            </TouchableOpacity>
-
-            {/* Footer */}
-            <View style={styles.footer}>
-              <Text style={styles.footerText}>Belum memiliki akun? </Text>
-              <TouchableOpacity onPress={() => router.push('/(auth)/register')}>
-                <Text style={styles.linkText}>Daftar Sekarang</Text>
-              </TouchableOpacity>
-            </View>
-
-            <TouchableOpacity
-              style={styles.guestButton}
               onPress={() => router.replace('/(tabs)')}
+              accessibilityRole="button"
+              style={[styles.guestBtn, { minHeight: minTouch }]}
             >
-              <Text style={styles.guestButtonText}>Lanjutkan sebagai Tamu</Text>
+              <Text style={[typography.label, { color: colors.textSecondary }]}>
+                Lihat Katalog Tanpa Masuk
+              </Text>
             </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingVertical: 36,
-    justifyContent: 'center',
-    minHeight: '100%',
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: 28,
-  },
-  brandLogo: {
-    width: 230,
-    height: 56,
-    marginBottom: 16,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginBottom: 6,
-    letterSpacing: -0.5,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 20,
-    paddingHorizontal: 16,
-  },
-  formCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  successBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ECFDF5',
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    marginBottom: 16,
-  },
-  successText: {
-    color: '#065F46',
-    fontSize: 13,
-    fontWeight: '500',
-    flex: 1,
-  },
-  errorBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FEF2F2',
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    marginBottom: 16,
-  },
-  errorText: {
-    color: '#B91C1C',
-    fontSize: 13,
-    fontWeight: '500',
-    flex: 1,
-  },
-  inputGroup: {
-    marginBottom: 16,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  inputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-  },
-  inputIcon: {
-    marginRight: 10,
-  },
-  input: {
-    flex: 1,
-    paddingVertical: 13,
-    color: '#0F172A',
-    fontSize: 14,
-  },
-  primaryButton: {
-    backgroundColor: '#2563EB',
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 4,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  buttonDisabled: {
-    opacity: 0.7,
-  },
-  primaryButtonText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  demoButton: {
-    flexDirection: 'row',
-    marginTop: 12,
-    paddingVertical: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EFF6FF',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#DBEAFE',
-  },
-  demoButtonText: {
-    color: '#2563EB',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  footer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    marginTop: 22,
-    alignItems: 'center',
-  },
-  footerText: {
-    color: '#64748B',
-    fontSize: 13,
-  },
-  linkText: {
-    color: '#2563EB',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  guestButton: {
-    marginTop: 16,
-    alignItems: 'center',
-  },
-  guestButtonText: {
-    color: '#94A3B8',
-    fontSize: 13,
-    fontWeight: '500',
-  },
+  outer: { flex: 1 },
+  heroHeader: { alignItems: 'center', paddingVertical: 22, paddingHorizontal: 20 },
+  emblem: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  sheet: { flex: 1, overflow: 'hidden' },
+  scrollContent: { padding: 20, paddingBottom: 32 },
+  switcher: { flexDirection: 'row', padding: 4, marginBottom: 20 },
+  switchItem: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  alertBox: { borderWidth: 1, borderLeftWidth: 4, padding: 12, borderRadius: 8, marginBottom: 14 },
+  fieldGroup: { marginBottom: 16 },
+  inputBox: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4 },
+  input: { flex: 1, paddingVertical: 11 },
+  eyeBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  fieldErr: { borderLeftWidth: 2, paddingLeft: 8, marginTop: 6 },
+  primaryBtn: { alignItems: 'center', justifyContent: 'center', marginTop: 6 },
+  guestBtn: { alignItems: 'center', justifyContent: 'center', marginTop: 12 },
 });

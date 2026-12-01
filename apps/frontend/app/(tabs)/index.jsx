@@ -1,424 +1,673 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  StyleSheet,
-  Text,
   View,
-  FlatList,
+  Text,
   TextInput,
+  FlatList,
+  ScrollView,
   TouchableOpacity,
-  SafeAreaView,
+  StyleSheet,
   ActivityIndicator,
   RefreshControl,
-  ScrollView,
-  Image,
+  Modal,
+  Pressable,
 } from 'react-native';
-import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { useRouter, useFocusEffect } from 'expo-router';
+import {
+  Search,
+  SlidersHorizontal,
+  X,
+  RefreshCw,
+  AlertCircle,
+  PackageOpen,
+  Shield,
+} from 'lucide-react-native';
+import { useAppTheme, SPACING, RADII, MIN_TOUCH_SIZE, TYPOGRAPHY } from '../../constants/theme';
+import {
+  CATEGORIES,
+  CAMPUS_LOCATIONS,
+  USER_TYPES,
+  getStatusFiltersForType,
+} from '../../constants/lostNFound';
 import { api } from '../../services/api';
 import { ItemCard } from '../../components/ItemCard';
-import { useAuth } from '../../services/authContext';
+import { DarkSheetShell } from '../../components/DarkSheetShell';
+import { OfflineCacheBanner } from '../../components/OfflineCacheBanner';
+import { SecurityPostsModal } from '../../components/SecurityPostsModal';
 
-const CATEGORIES = ['Semua', 'Elektronik', 'Dokumen / KTM', 'Kunci', 'Pakaian & Tas', 'Lainnya'];
+const TYPE_CHIPS = [
+  { key: 'all', label: 'Semua' },
+  { key: 'found', label: 'Ditemukan' },
+  { key: 'lost', label: 'Kehilangan' },
+];
 
-export default function FeedScreen() {
+export default function CatalogScreen() {
+  const { colors } = useAppTheme();
   const router = useRouter();
-  const { user, isAuthenticated } = useAuth();
 
-  const [activeType, setActiveType] = useState('lost');
-  const [selectedCategory, setSelectedCategory] = useState('Semua');
-  const [searchQuery, setSearchQuery] = useState('');
   const [items, setItems] = useState([]);
+  const [pagination, setPagination] = useState({ total: 0, page: 1, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [errorInfo, setErrorInfo] = useState(null);
+  const [cacheSavedAt, setCacheSavedAt] = useState(null);
 
-  const fetchFeed = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await api.getItems({
-        type: activeType,
-        category: selectedCategory,
-        search: searchQuery,
-        status: 'active',
-      });
-      setItems(data);
-    } catch (err) {
-      console.warn('Error fetching feed:', err.message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [activeType, selectedCategory, searchQuery]);
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('Semua');
+  const [locationFilter, setLocationFilter] = useState('Semua');
+  const [userTypeFilter, setUserTypeFilter] = useState('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  const [filterVisible, setFilterVisible] = useState(false);
+  const [postsVisible, setPostsVisible] = useState(false);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    fetchFeed();
-  }, [fetchFeed]);
+    const t = setTimeout(() => setDebouncedSearch(searchInput.trim()), 350);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchFeed();
+  useEffect(() => {
+    const allowed = getStatusFiltersForType(typeFilter).map((s) => s.value);
+    if (statusFilter && !allowed.includes(statusFilter)) {
+      setStatusFilter('all');
+    }
+  }, [typeFilter, statusFilter]);
+
+  const fetchItems = useCallback(
+    async ({ page = 1, append = false, isRefresh = false } = {}) => {
+      const myReq = ++reqIdRef.current;
+      if (append) setLoadingMore(true);
+      else if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+
+      if (!append) setErrorInfo(null);
+
+      try {
+        const params = {
+          page,
+          limit: 12,
+          type: typeFilter === 'all' ? undefined : typeFilter,
+          status: statusFilter === 'all' ? undefined : statusFilter,
+          category: categoryFilter === 'Semua' ? undefined : categoryFilter,
+          location: locationFilter === 'Semua' ? undefined : locationFilter,
+          userType: userTypeFilter === 'all' ? undefined : userTypeFilter,
+          search: debouncedSearch || undefined,
+        };
+
+        const res = page === 1 && !append
+          ? await api.getItemsCached(params)
+          : { ...(await api.getItems(params)), fromCache: false, savedAt: null };
+
+        if (myReq !== reqIdRef.current) return;
+
+        const list = Array.isArray(res?.data) ? res.data : [];
+        setItems((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...list.filter((x) => !seen.has(x.id))];
+        });
+        setPagination(res?.pagination || { total: list.length, page, totalPages: 1 });
+        setCacheSavedAt(res?.fromCache ? res.savedAt : null);
+      } catch (err) {
+        if (myReq !== reqIdRef.current) return;
+        setErrorInfo({
+          status: err?.status || 0,
+          message: err?.message || 'Gagal memuat katalog barang.',
+        });
+      } finally {
+        if (myReq === reqIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [typeFilter, statusFilter, categoryFilter, locationFilter, userTypeFilter, debouncedSearch]
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchItems({ page: 1 });
+    }, [fetchItems])
+  );
+
+  const activeExtraCount =
+    (categoryFilter !== 'Semua' ? 1 : 0) +
+    (locationFilter !== 'Semua' ? 1 : 0) +
+    (userTypeFilter !== 'all' ? 1 : 0);
+
+  const resetAllFilters = () => {
+    setTypeFilter('all');
+    setStatusFilter('all');
+    setCategoryFilter('Semua');
+    setLocationFilter('Semua');
+    setUserTypeFilter('all');
+    setSearchInput('');
   };
 
-  return (
-    <SafeAreaView style={styles.container}>
-      {/* Brand Header */}
-      <View style={styles.header}>
-        <View style={styles.brandRow}>
-          <Image
-            source={require('../../assets/images/logo.png')}
-            style={styles.brandLogo}
-            resizeMode="contain"
-          />
-        </View>
-      </View>
+  const renderHeaderControls = () => (
+    <View style={styles.controlsWrap}>
+      {cacheSavedAt ? <OfflineCacheBanner savedAt={cacheSavedAt} /> : null}
 
-      {/* Top Filter Container */}
-      <View style={styles.filterSection}>
-        {/* Type Switcher Tab */}
-        <View style={styles.switcherContainer}>
-          <TouchableOpacity
-            style={[styles.switcherTab, activeType === 'lost' && styles.lostTabActive]}
-            activeOpacity={0.8}
-            onPress={() => setActiveType('lost')}
-          >
-            <Ionicons
-              name="search"
-              size={16}
-              color={activeType === 'lost' ? '#DC2626' : '#64748B'}
-              style={{ marginRight: 6 }}
-            />
-            <Text style={[styles.switcherText, activeType === 'lost' && styles.lostTextActive]}>
-              Barang Hilang
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.switcherTab, activeType === 'found' && styles.foundTabActive]}
-            activeOpacity={0.8}
-            onPress={() => setActiveType('found')}
-          >
-            <Ionicons
-              name="cube"
-              size={16}
-              color={activeType === 'found' ? '#16A34A' : '#64748B'}
-              style={{ marginRight: 6 }}
-            />
-            <Text style={[styles.switcherText, activeType === 'found' && styles.foundTextActive]}>
-              Ditemukan
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Search Bar with Input Icon */}
-        <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={18} color="#94A3B8" style={styles.searchIcon} />
+      <View style={styles.searchRow}>
+        <View style={[styles.searchBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+          <Search size={16} color={colors.textMuted} strokeWidth={2} />
           <TextInput
-            style={styles.searchInput}
-            placeholder={`Cari ${activeType === 'lost' ? 'barang hilang' : 'barang temuan'}...`}
-            placeholderTextColor="#94A3B8"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
+            value={searchInput}
+            onChangeText={setSearchInput}
+            placeholder="Cari barang, lokasi, pelapor..."
+            placeholderTextColor={colors.textMuted}
+            style={[styles.searchInput, { color: colors.text }]}
             returnKeyType="search"
           />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+          {searchInput.length > 0 ? (
+            <TouchableOpacity
+              onPress={() => setSearchInput('')}
+              hitSlop={10}
+              accessibilityLabel="Bersihkan pencarian"
+            >
+              <X size={16} color={colors.textMuted} strokeWidth={2} />
             </TouchableOpacity>
           ) : null}
         </View>
 
-        {/* Categories Chips */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.categoryScroll}
+        <TouchableOpacity
+          onPress={() => setFilterVisible(true)}
+          activeOpacity={0.78}
+          style={[
+            styles.filterBtn,
+            {
+              backgroundColor: activeExtraCount > 0 ? colors.surfaceDark : colors.surfaceCard,
+              borderColor: activeExtraCount > 0 ? colors.surfaceDark : colors.border,
+            },
+          ]}
         >
-          {CATEGORIES.map((cat) => (
-            <TouchableOpacity
-              key={cat}
-              style={[
-                styles.categoryChip,
-                selectedCategory === cat && styles.categoryChipActive,
-              ]}
-              onPress={() => setSelectedCategory(cat)}
-            >
-              <Text
-                style={[
-                  styles.categoryChipText,
-                  selectedCategory === cat && styles.categoryChipTextActive,
-                ]}
-              >
-                {cat}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+          <SlidersHorizontal
+            size={16}
+            color={activeExtraCount > 0 ? colors.textInverse : colors.text}
+            strokeWidth={2}
+          />
+          {activeExtraCount > 0 ? (
+            <Text style={[styles.filterCountText, { color: colors.textInverse }]}>{activeExtraCount}</Text>
+          ) : null}
+        </TouchableOpacity>
       </View>
 
-      {/* Item List with Skeleton Loader */}
-      {loading && !refreshing ? (
-        <View style={styles.skeletonContainer}>
-          {[1, 2, 3].map((key) => (
-            <View key={key} style={styles.skeletonCard}>
-              <View style={styles.skeletonThumb} />
-              <View style={styles.skeletonContent}>
-                <View style={styles.skeletonBadge} />
-                <View style={styles.skeletonLineLong} />
-                <View style={styles.skeletonLineShort} />
-              </View>
-            </View>
-          ))}
-          <ActivityIndicator size="small" color="#2563EB" style={{ marginTop: 8 }} />
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {TYPE_CHIPS.map((chip) => {
+          const active = typeFilter === chip.key;
+          return (
+            <TouchableOpacity
+              key={chip.key}
+              onPress={() => setTypeFilter(chip.key)}
+              activeOpacity={0.8}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? colors.surfaceDark : colors.surfaceSubtle,
+                  borderColor: active ? colors.surfaceDark : colors.border,
+                },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: active ? colors.textInverse : colors.textSecondary }]}>
+                {chip.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {getStatusFiltersForType(typeFilter).map((chip) => {
+          const active = statusFilter === chip.value;
+          return (
+            <TouchableOpacity
+              key={chip.value}
+              onPress={() => setStatusFilter(chip.value)}
+              activeOpacity={0.8}
+              style={[
+                styles.chipSmall,
+                {
+                  backgroundColor: active ? colors.surfaceMuted : colors.surfaceCard,
+                  borderColor: active ? colors.borderFocus : colors.border,
+                },
+              ]}
+            >
+              <Text style={[styles.chipSmallText, { color: active ? colors.text : colors.textSecondary }]}>
+                {chip.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      <View style={styles.summaryRow}>
+        <Text style={[styles.summaryText, { color: colors.textMuted }]}>
+          {pagination.total} laporan tercatat
+        </Text>
+        {(typeFilter !== 'all' || statusFilter !== 'all' || activeExtraCount > 0 || debouncedSearch) ? (
+          <TouchableOpacity onPress={resetAllFilters} activeOpacity={0.7}>
+            <Text style={[styles.resetText, { color: colors.text }]}>Reset Filter</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  const renderEmptyOrError = () => {
+    if (loading) {
+      return (
+        <View style={styles.centerState}>
+          <ActivityIndicator size="large" color={colors.text} />
+          <Text style={[styles.stateDesc, { color: colors.textMuted }]}>Memuat katalog barang kampus...</Text>
         </View>
-      ) : (
-        <FlatList
-          data={items}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <ItemCard
-              item={item}
-              onPress={() => router.push(`/item/${item.id}`)}
-            />
-          )}
-          contentContainerStyle={styles.listContent}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor="#2563EB"
-              colors={['#2563EB']}
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <View style={styles.emptyIconCircle}>
-                <Ionicons
-                  name={activeType === 'lost' ? 'search-outline' : 'cube-outline'}
-                  size={36}
-                  color="#94A3B8"
-                />
-              </View>
-              <Text style={styles.emptyTitle}>
-                {activeType === 'lost'
-                  ? 'Belum ada laporan barang hilang'
-                  : 'Belum ada laporan barang ditemukan'}
-              </Text>
-              <Text style={styles.emptySubtitle}>
-                {searchQuery || selectedCategory !== 'Semua'
-                  ? 'Coba ganti kata kunci pencarian atau kategori filter.'
-                  : 'Gunakan tab "Laporkan" untuk mendaftarkan barang baru ke komunitas kampus.'}
-              </Text>
+      );
+    }
+
+    if (errorInfo && items.length === 0) {
+      return (
+        <View style={[styles.stateCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+          <AlertCircle size={26} color={colors.text} strokeWidth={1.8} />
+          <Text style={[styles.stateCode, { color: colors.textSecondary }]}>
+            {errorInfo.status ? `[HTTP ${errorInfo.status}]` : '[NETWORK ERROR]'}
+          </Text>
+          <Text style={[styles.stateTitle, { color: colors.text }]}>Tidak dapat memuat data</Text>
+          <Text style={[styles.stateDesc, { color: colors.textMuted }]}>{errorInfo.message}</Text>
+          <TouchableOpacity
+            onPress={() => fetchItems({ page: 1 })}
+            activeOpacity={0.8}
+            style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+          >
+            <RefreshCw size={15} color={colors.textInverse} strokeWidth={2} />
+            <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Muat Ulang</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    return (
+      <View style={[styles.stateCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+        <PackageOpen size={28} color={colors.textMuted} strokeWidth={1.8} />
+        <Text style={[styles.stateTitle, { color: colors.text }]}>Belum ada laporan sesuai</Text>
+        <Text style={[styles.stateDesc, { color: colors.textMuted }]}>
+          Ubah kata kunci pencarian atau filter status untuk melihat laporan lain.
+        </Text>
+        <TouchableOpacity
+          onPress={resetAllFilters}
+          activeOpacity={0.8}
+          style={[styles.secondaryBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surfaceCard }]}
+        >
+          <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Tampilkan Semua</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  };
+
+  return (
+    <DarkSheetShell
+      title="Katalog Barang"
+      subtitle="Pusat Barang Hilang & Temuan Kampus"
+      rightExtra={
+        <TouchableOpacity
+          onPress={() => setPostsVisible(true)}
+          activeOpacity={0.78}
+          style={styles.headerIconBtn}
+          accessibilityLabel="Direktori Pos Satpam"
+        >
+          <Shield size={16} color="#FFFFFF" strokeWidth={2} />
+        </TouchableOpacity>
+      }
+    >
+      <FlatList
+        data={items}
+        keyExtractor={(item) => String(item.id)}
+        renderItem={({ item }) => (
+          <ItemCard item={item} onPress={() => router.push(`/item/${item.id}`)} />
+        )}
+        ListHeaderComponent={renderHeaderControls()}
+        ListEmptyComponent={renderEmptyOrError()}
+        ListFooterComponent={
+          pagination.page < pagination.totalPages ? (
+            <TouchableOpacity
+              onPress={() => fetchItems({ page: pagination.page + 1, append: true })}
+              disabled={loadingMore}
+              activeOpacity={0.8}
+              style={[styles.loadMoreBtn, { borderColor: colors.border, backgroundColor: colors.surfaceSubtle }]}
+            >
+              {loadingMore ? (
+                <ActivityIndicator size="small" color={colors.text} />
+              ) : (
+                <Text style={[styles.loadMoreText, { color: colors.text }]}>
+                  Muat Lebih Banyak ({items.length}/{pagination.total})
+                </Text>
+              )}
+            </TouchableOpacity>
+          ) : null
+        }
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchItems({ page: 1, isRefresh: true })}
+            tintColor={colors.text}
+          />
+        }
+      />
+
+      <Modal visible={filterVisible} transparent animationType="slide" onRequestClose={() => setFilterVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFilterVisible(false)} />
+          <View style={[styles.modalSheet, { backgroundColor: colors.surfaceCard, borderColor: colors.border }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>Filter Lanjutan</Text>
+              <TouchableOpacity onPress={() => setFilterVisible(false)} hitSlop={10}>
+                <X size={20} color={colors.text} strokeWidth={2} />
+              </TouchableOpacity>
             </View>
-          }
-        />
-      )}
-    </SafeAreaView>
+
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              <Text style={[styles.filterLabel, { color: colors.textSecondary }]}>Kategori Barang</Text>
+              <View style={styles.wrapRow}>
+                {CATEGORIES.map((c) => {
+                  const active = categoryFilter === c;
+                  return (
+                    <TouchableOpacity
+                      key={c}
+                      onPress={() => setCategoryFilter(c)}
+                      style={[
+                        styles.chipSmall,
+                        {
+                          backgroundColor: active ? colors.surfaceDark : colors.surfaceSubtle,
+                          borderColor: active ? colors.surfaceDark : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.chipSmallText, { color: active ? colors.textInverse : colors.text }]}>
+                        {c === 'Semua' ? 'Semua Kategori' : c}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.filterLabel, { color: colors.textSecondary }]}>Lokasi Kampus</Text>
+              <View style={styles.wrapRow}>
+                {['Semua', ...CAMPUS_LOCATIONS].map((loc) => {
+                  const active = locationFilter === loc;
+                  return (
+                    <TouchableOpacity
+                      key={loc}
+                      onPress={() => setLocationFilter(loc)}
+                      style={[
+                        styles.chipSmall,
+                        {
+                          backgroundColor: active ? colors.surfaceDark : colors.surfaceSubtle,
+                          borderColor: active ? colors.surfaceDark : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.chipSmallText, { color: active ? colors.textInverse : colors.text }]}>
+                        {loc}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.filterLabel, { color: colors.textSecondary }]}>Peran Pelapor</Text>
+              <View style={styles.wrapRow}>
+                <TouchableOpacity
+                  onPress={() => setUserTypeFilter('all')}
+                  style={[
+                    styles.chipSmall,
+                    {
+                      backgroundColor: userTypeFilter === 'all' ? colors.surfaceDark : colors.surfaceSubtle,
+                      borderColor: userTypeFilter === 'all' ? colors.surfaceDark : colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.chipSmallText, { color: userTypeFilter === 'all' ? colors.textInverse : colors.text }]}>
+                    Semua Civitas
+                  </Text>
+                </TouchableOpacity>
+                {USER_TYPES.map((ut) => {
+                  const active = userTypeFilter === ut.value;
+                  return (
+                    <TouchableOpacity
+                      key={ut.value}
+                      onPress={() => setUserTypeFilter(ut.value)}
+                      style={[
+                        styles.chipSmall,
+                        {
+                          backgroundColor: active ? colors.surfaceDark : colors.surfaceSubtle,
+                          borderColor: active ? colors.surfaceDark : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.chipSmallText, { color: active ? colors.textInverse : colors.text }]}>
+                        {ut.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            <View style={[styles.modalFooter, { borderTopColor: colors.border }]}>
+              <TouchableOpacity
+                onPress={resetAllFilters}
+                style={[styles.secondaryBtn, { flex: 1, borderColor: colors.borderStrong }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Reset</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setFilterVisible(false)}
+                style={[styles.primaryBtn, { flex: 1.5, backgroundColor: colors.surfaceDark }]}
+              >
+                <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Terapkan</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <SecurityPostsModal visible={postsVisible} onClose={() => setPostsVisible(false)} />
+    </DarkSheetShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  header: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  brandLogo: {
-    width: 170,
-    height: 40,
-  },
-  filterSection: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  switcherContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    borderRadius: 12,
-    padding: 3,
-    marginBottom: 10,
-  },
-  switcherTab: {
-    flex: 1,
-    flexDirection: 'row',
-    paddingVertical: 9,
+  headerIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: RADII.full,
+    backgroundColor: '#171717',
+    borderWidth: 1,
+    borderColor: '#262626',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 10,
   },
-  lostTabActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 2,
+  listContent: {
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.md,
+    paddingBottom: 110,
   },
-  foundTabActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 2,
+  controlsWrap: {
+    gap: 10,
+    marginBottom: 12,
   },
-  switcherText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  lostTextActive: {
-    color: '#DC2626',
-    fontWeight: '700',
-  },
-  foundTextActive: {
-    color: '#16A34A',
-    fontWeight: '700',
-  },
-  searchBar: {
+  searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 10,
+    gap: 8,
   },
-  searchIcon: {
-    marginRight: 8,
+  searchBox: {
+    flex: 1,
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   searchInput: {
     flex: 1,
-    color: '#0F172A',
-    fontSize: 14,
-    padding: 0,
+    ...TYPOGRAPHY.body,
+    paddingVertical: 8,
   },
-  categoryScroll: {
-    gap: 8,
-    paddingBottom: 4,
-  },
-  categoryChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#F1F5F9',
+  filterBtn: {
+    minWidth: MIN_TOUCH_SIZE,
+    height: MIN_TOUCH_SIZE,
+    borderRadius: RADII.md,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  categoryChipActive: {
-    backgroundColor: '#2563EB',
-    borderColor: '#2563EB',
-  },
-  categoryChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  categoryChipTextActive: {
-    color: '#FFFFFF',
-  },
-  listContent: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    paddingBottom: 24,
-  },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 10,
-    color: '#64748B',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  skeletonContainer: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  skeletonCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    marginVertical: 6,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
     flexDirection: 'row',
-    height: 110,
-  },
-  skeletonThumb: {
-    width: 100,
-    height: '100%',
-    backgroundColor: '#F1F5F9',
-  },
-  skeletonContent: {
-    flex: 1,
-    padding: 12,
-    justifyContent: 'space-around',
-  },
-  skeletonBadge: {
-    width: 70,
-    height: 18,
-    borderRadius: 6,
-    backgroundColor: '#F1F5F9',
-  },
-  skeletonLineLong: {
-    width: '90%',
-    height: 14,
-    borderRadius: 4,
-    backgroundColor: '#F1F5F9',
-  },
-  skeletonLineShort: {
-    width: '60%',
-    height: 12,
-    borderRadius: 4,
-    backgroundColor: '#F1F5F9',
-  },
-  emptyContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 60,
-    paddingHorizontal: 24,
+    paddingHorizontal: 12,
+    gap: 4,
   },
-  emptyIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#F1F5F9',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 14,
+  filterCountText: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  chipRow: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADII.full,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
   },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#0F172A',
+  chipText: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  chipSmall: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+  },
+  chipSmallText: {
+    ...TYPOGRAPHY.micro,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  summaryText: {
+    ...TYPOGRAPHY.caption,
+  },
+  resetText: {
+    ...TYPOGRAPHY.captionBold,
+    textDecorationLine: 'underline',
+  },
+  centerState: {
+    paddingVertical: 56,
+    alignItems: 'center',
+    gap: 10,
+  },
+  stateCard: {
+    marginTop: 16,
+    padding: 24,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 8,
+  },
+  stateCode: {
+    ...TYPOGRAPHY.mono,
+  },
+  stateTitle: {
+    ...TYPOGRAPHY.title,
     textAlign: 'center',
-    marginBottom: 6,
   },
-  emptySubtitle: {
-    fontSize: 13,
-    color: '#64748B',
+  stateDesc: {
+    ...TYPOGRAPHY.caption,
     textAlign: 'center',
     lineHeight: 19,
+  },
+  primaryBtn: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  primaryBtnText: {
+    ...TYPOGRAPHY.bodySemiBold,
+  },
+  secondaryBtn: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryBtnText: {
+    ...TYPOGRAPHY.bodySemiBold,
+  },
+  loadMoreBtn: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+  },
+  loadMoreText: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    maxHeight: '78%',
+    borderTopLeftRadius: RADII.sheet,
+    borderTopRightRadius: RADII.sheet,
+    borderWidth: 1,
+  },
+  modalHeader: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalTitle: {
+    ...TYPOGRAPHY.title,
+  },
+  modalBody: {
+    padding: SPACING.md,
+  },
+  filterLabel: {
+    ...TYPOGRAPHY.captionBold,
+    marginTop: 12,
+    marginBottom: 8,
+  },
+  wrapRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  modalFooter: {
+    padding: SPACING.md,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
   },
 });

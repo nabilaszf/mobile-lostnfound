@@ -1,85 +1,154 @@
 import React from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, Image } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Archive, MapPin, ShieldCheck } from 'lucide-react-native';
+import { BASE_ORIGIN } from '../services/api';
+import { getMonoStatusMeta, getMonoTypeMeta, resolveMediaUrl } from '../constants/lostNFound';
+import { useAppTheme } from '../constants/theme';
 
 export const ItemCard = ({ item, onPress }) => {
-  const isLost = item.type === 'lost';
-  const isResolved = item.status === 'resolved';
+  const { colors, typography, radii } = useAppTheme();
+  const typeMeta = getMonoTypeMeta(item.type);
+  const statusMeta = getMonoStatusMeta(item.status);
+  const imageUri = resolveMediaUrl(item.imageUrl || item.image_url, BASE_ORIGIN);
+  const createdAt = item.createdAt || item.created_at;
+  const postName = item.securityPostName || item.securityPost?.postName;
+  const lockerNo = item.storageLockerNumber;
+  const reporterName = item.reporterName || item.reporter?.fullName;
+  const shortId = item.id ? `#${String(item.id).slice(0, 8)}` : '';
+
+  const dateText = createdAt
+    ? new Date(createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })
+    : 'Hari ini';
 
   return (
     <TouchableOpacity
-      style={[styles.card, isResolved && styles.cardResolved]}
-      activeOpacity={0.7}
       onPress={onPress}
+      activeOpacity={0.78}
+      accessibilityRole="button"
+      accessibilityLabel={`${typeMeta.label}, ${item.title}, status ${statusMeta.label}`}
+      style={[
+        styles.card,
+        {
+          backgroundColor: colors.canvas,
+          borderColor: colors.borderHairline,
+          borderRadius: radii.md,
+          opacity: item.status === 'cancelled' ? 0.72 : 1,
+        },
+      ]}
     >
-      {/* Thumbnail Image / Placeholder */}
-      {item.image_url ? (
-        <Image
-          source={{ uri: item.image_url }}
-          style={styles.thumbnail}
-          resizeMode="cover"
-        />
-      ) : (
-        <View style={[styles.thumbnailPlaceholder, isLost ? styles.lostPlaceholder : styles.foundPlaceholder]}>
-          <Ionicons
-            name={isLost ? 'search-outline' : 'cube-outline'}
-            size={28}
-            color={isLost ? '#EF4444' : '#10B981'}
-          />
-        </View>
-      )}
-
-      <View style={styles.content}>
-        <View style={styles.headerRow}>
-          <View style={styles.badgeGroup}>
-            <View style={[styles.badge, isLost ? styles.lostBadge : styles.foundBadge]}>
-              <Text style={[styles.badgeText, isLost ? styles.lostBadgeText : styles.foundBadgeText]}>
-                {isLost ? 'HILANG' : 'DITEMUKAN'}
-              </Text>
-            </View>
-
-            {isResolved && (
-              <View style={styles.resolvedBadge}>
-                <Ionicons name="checkmark-circle" size={12} color="#059669" style={{ marginRight: 2 }} />
-                <Text style={styles.resolvedBadgeText}>Selesai</Text>
-              </View>
-            )}
-          </View>
-
-          <Text style={styles.date}>
-            {item.created_at
-              ? new Date(item.created_at).toLocaleDateString('id-ID', {
-                  month: 'short',
-                  day: 'numeric',
-                })
-              : 'Hari ini'}
-          </Text>
-        </View>
-
-        <Text style={styles.title} numberOfLines={1}>
-          {item.title}
-        </Text>
-
-        {item.description ? (
-          <Text style={styles.description} numberOfLines={2}>
-            {item.description}
-          </Text>
-        ) : null}
-
-        <View style={styles.footerRow}>
-          <View style={styles.locationContainer}>
-            <Ionicons name="location-outline" size={14} color="#64748B" style={styles.locationIcon} />
-            <Text style={styles.location} numberOfLines={1}>
-              {item.location || 'Area Kampus'}
+      <View style={styles.topRow}>
+        <View style={styles.badges}>
+          <View
+            style={[
+              styles.badge,
+              { backgroundColor: typeMeta.bg, borderColor: typeMeta.border },
+            ]}
+          >
+            <Text style={[typography.label, { color: typeMeta.text, fontSize: 11 }]}>
+              {typeMeta.label}
             </Text>
           </View>
 
-          {item.category ? (
-            <View style={styles.categoryPill}>
-              <Text style={styles.categoryText}>{item.category}</Text>
+          <View
+            style={[
+              styles.badge,
+              {
+                backgroundColor: statusMeta.bg,
+                borderColor: statusMeta.border,
+                borderStyle: statusMeta.borderStyle,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                typography.label,
+                {
+                  color: statusMeta.text,
+                  fontSize: 11,
+                  textDecorationLine: statusMeta.strike ? 'line-through' : 'none',
+                },
+              ]}
+            >
+              {statusMeta.label}
+            </Text>
+          </View>
+        </View>
+
+        <Text style={[typography.mono, { color: colors.textMuted }]}>{shortId}</Text>
+      </View>
+
+      <View style={styles.middleRow}>
+        {imageUri ? (
+          <Image
+            source={{ uri: imageUri }}
+            style={[styles.thumb, { backgroundColor: colors.surfaceSubtle }]}
+            resizeMode="cover"
+          />
+        ) : (
+          <View
+            style={[
+              styles.thumbPlaceholder,
+              { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline },
+            ]}
+          >
+            <Text
+              style={[
+                typography.label,
+                { color: colors.textPrimary, textAlign: 'center', fontSize: 11 },
+              ]}
+              numberOfLines={3}
+            >
+              {item.title}
+            </Text>
+          </View>
+        )}
+
+        <View style={{ flex: 1 }}>
+          <Text style={[typography.title, { color: colors.textPrimary }]} numberOfLines={2}>
+            {item.title}
+          </Text>
+          {item.description ? (
+            <Text
+              style={[typography.body, { color: colors.textSecondary, fontSize: 13, marginTop: 2 }]}
+              numberOfLines={2}
+            >
+              {item.description}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      {postName || lockerNo ? (
+        <View
+          style={[
+            styles.custodyStrip,
+            { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline },
+          ]}
+        >
+          <ShieldCheck size={13} color={colors.textPrimary} style={{ marginRight: 6 }} />
+          <Text style={[typography.label, { color: colors.textPrimary, flex: 1 }]} numberOfLines={1}>
+            {postName || 'Pos Satpam'}
+          </Text>
+          {lockerNo ? (
+            <View style={styles.lockerWrap}>
+              <Archive size={12} color={colors.textSecondary} style={{ marginRight: 4 }} />
+              <Text style={[typography.mono, { color: colors.textPrimary }]}>{lockerNo}</Text>
             </View>
           ) : null}
         </View>
+      ) : null}
+
+      <View style={styles.footerRow}>
+        <View style={styles.locWrap}>
+          <MapPin size={13} color={colors.textMuted} style={{ marginRight: 4 }} />
+          <Text style={[typography.label, { color: colors.textSecondary, flex: 1 }]} numberOfLines={1}>
+            {item.location || 'Area Kampus'}
+          </Text>
+        </View>
+
+        <Text style={[typography.bodyTabular, { color: colors.textMuted, fontSize: 12 }]}>
+          {[reporterName, dateText].filter(Boolean).join(' • ')}
+        </Text>
       </View>
     </TouchableOpacity>
   );
@@ -87,145 +156,39 @@ export const ItemCard = ({ item, onPress }) => {
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    borderWidth: 1,
+    padding: 14,
     marginVertical: 6,
+    gap: 10,
+  },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, flex: 1 },
+  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1 },
+  middleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  thumb: { width: 64, height: 64, borderRadius: 8 },
+  thumbPlaceholder: {
+    width: 64,
+    height: 64,
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    flexDirection: 'row',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  cardResolved: {
-    opacity: 0.8,
-    backgroundColor: '#F8FAFC',
-    borderColor: '#CBD5E1',
-  },
-  thumbnail: {
-    width: 100,
-    height: '100%',
-    minHeight: 110,
-    backgroundColor: '#F1F5F9',
-  },
-  thumbnailPlaceholder: {
-    width: 100,
-    minHeight: 110,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
+    paddingHorizontal: 4,
   },
-  lostPlaceholder: {
-    backgroundColor: '#FEF2F2',
-  },
-  foundPlaceholder: {
-    backgroundColor: '#ECFDF5',
-  },
-  content: {
-    flex: 1,
-    padding: 12,
-    justifyContent: 'space-between',
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  badgeGroup: {
+  custodyStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  badge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
     borderWidth: 1,
   },
-  lostBadge: {
-    backgroundColor: '#FEE2E2',
-    borderColor: '#FECACA',
-  },
-  foundBadge: {
-    backgroundColor: '#DCFCE7',
-    borderColor: '#BBF7D0',
-  },
-  badgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  lostBadgeText: {
-    color: '#DC2626',
-  },
-  foundBadgeText: {
-    color: '#16A34A',
-  },
-  resolvedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  resolvedBadgeText: {
-    color: '#065F46',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  date: {
-    fontSize: 11,
-    color: '#94A3B8',
-    fontWeight: '500',
-  },
-  title: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 3,
-  },
-  description: {
-    fontSize: 13,
-    color: '#64748B',
-    lineHeight: 18,
-    marginBottom: 8,
-  },
+  lockerWrap: { flexDirection: 'row', alignItems: 'center', marginLeft: 8 },
   footerRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 2,
+    gap: 8,
   },
-  locationContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    marginRight: 8,
-  },
-  locationIcon: {
-    marginRight: 4,
-  },
-  location: {
-    fontSize: 12,
-    color: '#64748B',
-    flex: 1,
-    fontWeight: '500',
-  },
-  categoryPill: {
-    backgroundColor: '#EFF6FF',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#DBEAFE',
-  },
-  categoryText: {
-    fontSize: 11,
-    color: '#2563EB',
-    fontWeight: '600',
-  },
+  locWrap: { flexDirection: 'row', alignItems: 'center', flex: 1 },
 });

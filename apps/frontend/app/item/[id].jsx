@@ -1,544 +1,469 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
-  StyleSheet,
-  Text,
   View,
+  Text,
   ScrollView,
   Image,
   TouchableOpacity,
-  SafeAreaView,
+  StyleSheet,
   ActivityIndicator,
   Alert,
+  Modal,
+  Pressable,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import {
+  ArrowLeft,
+  MapPin,
+  Calendar,
+  User,
+  Phone,
+  Shield,
+  MessageSquare,
+  Pencil,
+  Ban,
+  FileCheck2,
+  X,
+} from 'lucide-react-native';
+import { useAppTheme, SPACING, RADII, MIN_TOUCH_SIZE, TYPOGRAPHY } from '../../constants/theme';
+import {
+  getMonoTypeMeta,
+  getMonoStatusMeta,
+  resolveMediaUrl,
+} from '../../constants/lostNFound';
 import { api } from '../../services/api';
 import { useAuth } from '../../services/authContext';
+import { useToast } from '../../services/toastContext';
+import { OfflineCacheBanner } from '../../components/OfflineCacheBanner';
 
 export default function ItemDetailScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
+  const { colors } = useAppTheme();
   const { user, token, isAuthenticated } = useAuth();
+  const { showToast } = useToast();
 
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [startingChat, setStartingChat] = useState(false);
+  const [error, setError] = useState(null);
+  const [cacheSavedAt, setCacheSavedAt] = useState(null);
+  const [busyAction, setBusyAction] = useState(false);
 
-  useEffect(() => {
-    async function loadItem() {
-      try {
-        setLoading(true);
-        const data = await api.getItemById(id);
-        setItem(data);
-      } catch (err) {
-        Alert.alert('Gagal Memuat', 'Data barang tidak ditemukan atau telah dihapus.');
-        router.back();
-      } finally {
-        setLoading(false);
-      }
+  const [bastModal, setBastModal] = useState(false);
+  const [bastLoading, setBastLoading] = useState(false);
+  const [bastData, setBastData] = useState(null);
+
+  const loadItem = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getItemByIdCached(id);
+      setItem(res?.data || null);
+      setCacheSavedAt(res?.fromCache ? res.savedAt : null);
+    } catch (err) {
+      setError(err?.message || 'Gagal memuat detail laporan.');
+    } finally {
+      setLoading(false);
     }
-    if (id) loadItem();
   }, [id]);
 
-  const handleContactReporter = async () => {
-    if (!isAuthenticated) {
-      Alert.alert(
-        'Login Diperlukan',
-        'Silakan masuk ke akun Anda terlebih dahulu untuk memulai percakapan.',
-        [
-          { text: 'Batal', style: 'cancel' },
-          { text: 'Masuk', onPress: () => router.push('/(auth)/login') },
-        ]
-      );
+  useFocusEffect(
+    useCallback(() => {
+      loadItem();
+    }, [loadItem])
+  );
+
+  const isOwner = Boolean(user?.id && (item?.userId === user.id || item?.reporter?.id === user.id));
+  const photoUrl = resolveMediaUrl(item?.imageUrl);
+  const typeMeta = getMonoTypeMeta(item?.type);
+  const statusMeta = getMonoStatusMeta(item?.status);
+
+  const handleOpenChat = async () => {
+    if (!isAuthenticated || !token) {
+      router.push('/(auth)/login');
       return;
     }
-
-    if (!item?.user_id) return;
-
+    setBusyAction(true);
     try {
-      setStartingChat(true);
-      const room = await api.findOrCreateRoom(item.id, item.user_id, token);
-      if (room?.id) {
-        router.push(`/chat/${room.id}`);
-      } else {
-        Alert.alert('Gagal', 'Tidak dapat membuka ruang percakapan.');
-      }
+      const res = await api.findOrCreateRoom(item.id, token);
+      const roomId = res?.data?.id || res?.data?.roomId;
+      if (roomId) router.push(`/chat/${roomId}`);
+      else showToast('Ruang obrolan tidak ditemukan.', 'error');
     } catch (err) {
-      Alert.alert('Peringatan', err.message || 'Gagal memulai chat.');
+      showToast(err?.message || 'Gagal membuka ruang obrolan.', 'error');
     } finally {
-      setStartingChat(false);
+      setBusyAction(false);
     }
   };
 
-  const handleToggleStatus = async () => {
-    const nextStatus = item.status === 'active' ? 'resolved' : 'active';
-    try {
-      await api.updateItemStatus(item.id, nextStatus, token);
-      setItem((prev) => ({ ...prev, status: nextStatus }));
-      Alert.alert(
-        'Status Berhasil Diubah',
-        `Status barang sekarang adalah ${nextStatus === 'resolved' ? 'SELESAI' : 'AKTIF'}.`
-      );
-    } catch (err) {
-      Alert.alert('Gagal', err.message);
-    }
-  };
-
-  if (loading) {
-    return (
-      <SafeAreaView style={styles.container}>
-        <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" color="#2563EB" />
-          <Text style={styles.loadingText}>Memuat detail barang...</Text>
-        </View>
-      </SafeAreaView>
+  const handleCancelReport = () => {
+    Alert.alert(
+      'Batalkan Laporan',
+      'Laporan yang dibatalkan tidak lagi tampil sebagai laporan aktif. Lanjutkan?',
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Ya, Batalkan',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyAction(true);
+            try {
+              await api.cancelItem(item.id, token);
+              showToast('Laporan dibatalkan.', 'success');
+              loadItem();
+            } catch (err) {
+              showToast(err?.message || 'Gagal membatalkan laporan.', 'error');
+            } finally {
+              setBusyAction(false);
+            }
+          },
+        },
+      ]
     );
-  }
+  };
 
-  if (!item) return null;
+  const handleOpenBast = async () => {
+    const claimId = item?.claimValidation?.id;
+    if (!claimId || !token) return;
+    setBastModal(true);
+    setBastLoading(true);
+    try {
+      const res = await api.getClaimById(claimId, token);
+      setBastData(res?.data || null);
+    } catch (err) {
+      showToast(err?.message || 'Gagal memuat ringkasan BAST.', 'error');
+      setBastModal(false);
+    } finally {
+      setBastLoading(false);
+    }
+  };
 
-  const isOwner = user?.id === item.user_id;
-  const isLost = item.type === 'lost';
-  const isResolved = item.status === 'resolved';
-  const reporter = item.profiles || {};
+  const formatDate = (iso) => {
+    if (!iso) return '-';
+    try {
+      return new Date(iso).toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      });
+    } catch {
+      return String(iso).slice(0, 10);
+    }
+  };
+
+  const postName = item?.securityPost?.name || item?.securityPostName;
+  const reporterName = item?.reporter?.name || item?.reporterName || 'Civitas Kampus';
+  const reporterRole = item?.reporter?.userType || item?.reporterUserType;
+  const reporterUnit = item?.reporter?.unit || item?.reporterUnit;
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top Navbar */}
-      <View style={styles.navbar}>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
-        </TouchableOpacity>
-        <Text style={styles.navTitle} numberOfLines={1}>
-          {item.title}
-        </Text>
-        <View style={{ width: 36 }} />
-      </View>
-
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Photo Hero */}
-        {item.image_url ? (
-          <Image source={{ uri: item.image_url }} style={styles.heroImage} resizeMode="cover" />
-        ) : (
-          <View
-            style={[
-              styles.heroPlaceholder,
-              isLost ? styles.lostPlaceholder : styles.foundPlaceholder,
-            ]}
-          >
-            <Ionicons
-              name={isLost ? 'search-outline' : 'cube-outline'}
-              size={54}
-              color={isLost ? '#EF4444' : '#10B981'}
-            />
-            <Text style={styles.heroPlaceholderText}>Tidak ada foto terlampir</Text>
-          </View>
-        )}
-
-        <View style={styles.mainInfo}>
-          {/* Badge Row */}
-          <View style={styles.badgeRow}>
-            <View style={[styles.typeBadge, isLost ? styles.lostBadge : styles.foundBadge]}>
-              <Text
-                style={[
-                  styles.typeBadgeText,
-                  isLost ? styles.lostBadgeText : styles.foundBadgeText,
-                ]}
-              >
-                {isLost ? 'BARANG HILANG' : 'BARANG DITEMUKAN'}
-              </Text>
-            </View>
-
-            <View style={[styles.statusBadge, isResolved ? styles.resolvedBadge : styles.activeBadge]}>
-              <Text style={[styles.statusBadgeText, isResolved ? styles.resolvedText : styles.activeText]}>
-                {isResolved ? 'Selesai' : 'Aktif'}
-              </Text>
-            </View>
-
-            <View style={styles.categoryBadge}>
-              <Text style={styles.categoryBadgeText}>{item.category || 'Lainnya'}</Text>
-            </View>
-          </View>
-
-          {/* Title */}
-          <Text style={styles.title}>{item.title}</Text>
-          <View style={styles.dateRow}>
-            <Ionicons name="calendar-outline" size={13} color="#94A3B8" style={{ marginRight: 4 }} />
-            <Text style={styles.date}>
-              Dilaporkan pada{' '}
-              {item.created_at
-                ? new Date(item.created_at).toLocaleDateString('id-ID', {
-                    day: 'numeric',
-                    month: 'long',
-                    year: 'numeric',
-                  })
-                : 'Hari ini'}
-            </Text>
-          </View>
-
-          {/* Location Card */}
-          <View style={styles.infoCard}>
-            <View style={styles.cardHeaderRow}>
-              <Ionicons name="location-outline" size={16} color="#2563EB" style={{ marginRight: 6 }} />
-              <Text style={styles.infoLabel}>Lokasi Kejadian / Temuan</Text>
-            </View>
-            <Text style={styles.infoValue}>{item.location}</Text>
-          </View>
-
-          {/* Description Card */}
-          <View style={styles.infoCard}>
-            <View style={styles.cardHeaderRow}>
-              <Ionicons name="document-text-outline" size={16} color="#2563EB" style={{ marginRight: 6 }} />
-              <Text style={styles.infoLabel}>Deskripsi & Ciri-Ciri</Text>
-            </View>
-            <Text style={styles.descriptionValue}>
-              {item.description || 'Tidak ada deskripsi tambahan yang dicantumkan.'}
-            </Text>
-          </View>
-
-          {/* Reporter Profile Card */}
-          <View style={styles.reporterCard}>
-            <Text style={styles.reporterCardTitle}>Identitas Pelapor</Text>
-            <View style={styles.reporterRow}>
-              <View style={styles.avatar}>
-                <Ionicons name="person" size={22} color="#2563EB" />
-              </View>
-              <View style={styles.reporterDetails}>
-                <Text style={styles.reporterName}>
-                  {reporter.full_name || 'Civitas Kampus'}
-                </Text>
-                <Text style={styles.reporterPhone}>
-                  {item.contact_info || reporter.phone_number || 'Kontak melalui Pesan Aplikasi'}
-                </Text>
-              </View>
-            </View>
+    <View style={[styles.root, { backgroundColor: colors.surfaceDark }]}>
+      <SafeAreaView edges={['top']} style={styles.topSafe}>
+        <View style={styles.headerRow}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+            <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
+          </TouchableOpacity>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle} numberOfLines={1}>Detail Laporan</Text>
+            <Text style={styles.headerCode}>#{String(id || '').slice(0, 8).toUpperCase()}</Text>
           </View>
         </View>
-      </ScrollView>
+      </SafeAreaView>
 
-      {/* Bottom Action Bar */}
-      <View style={styles.bottomBar}>
-        {isOwner ? (
-          <TouchableOpacity
-            style={[
-              styles.actionBtn,
-              isResolved ? styles.reactivateBtn : styles.resolveBtn,
-            ]}
-            onPress={handleToggleStatus}
-          >
-            <Ionicons
-              name={isResolved ? 'refresh-outline' : 'checkmark-circle-outline'}
-              size={18}
-              color="#FFFFFF"
-              style={{ marginRight: 6 }}
-            />
-            <Text style={styles.actionBtnText}>
-              {isResolved ? 'Aktifkan Kembali Laporan' : 'Tandai Selesai / Ditemukan'}
-            </Text>
-          </TouchableOpacity>
+      <View style={[styles.sheet, { backgroundColor: colors.surfaceCard }]}>
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={colors.text} />
+          </View>
+        ) : error || !item ? (
+          <View style={styles.center}>
+            <Text style={[styles.errText, { color: colors.textMuted }]}>{error || 'Laporan tidak ditemukan.'}</Text>
+            <TouchableOpacity
+              onPress={loadItem}
+              style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+            >
+              <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Muat Ulang</Text>
+            </TouchableOpacity>
+          </View>
         ) : (
-          <TouchableOpacity
-            style={[styles.actionBtn, styles.chatBtn, startingChat && { opacity: 0.7 }]}
-            onPress={handleContactReporter}
-            disabled={startingChat}
-          >
-            {startingChat ? (
-              <ActivityIndicator color="#FFFFFF" size="small" />
-            ) : (
-              <View style={styles.btnContent}>
-                <Ionicons name="chatbubbles" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-                <Text style={styles.chatBtnText}>Hubungi Pelapor</Text>
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            {cacheSavedAt ? <OfflineCacheBanner savedAt={cacheSavedAt} /> : null}
+
+            <View style={[styles.mediaBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+              {photoUrl ? (
+                <Image source={{ uri: photoUrl }} style={styles.mediaImg} resizeMode="cover" />
+              ) : (
+                <View style={styles.mediaPlaceholder}>
+                  <Text style={[styles.placeholderTitle, { color: colors.text }]} numberOfLines={3}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.placeholderSub, { color: colors.textMuted }]}>
+                    Tidak ada lampiran foto
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <View style={styles.badgeRow}>
+              <View style={[styles.badge, { backgroundColor: typeMeta.bg, borderColor: typeMeta.border }]}>
+                <Text style={[styles.badgeText, { color: typeMeta.text }]}>{typeMeta.label}</Text>
               </View>
-            )}
-          </TouchableOpacity>
+              <View style={[styles.badge, { backgroundColor: statusMeta.bg, borderColor: statusMeta.border }]}>
+                <Text style={[styles.badgeText, { color: statusMeta.text }]}>{statusMeta.label}</Text>
+              </View>
+              {item.category ? (
+                <View style={[styles.badge, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+                  <Text style={[styles.badgeText, { color: colors.textSecondary }]}>{item.category}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Text style={[styles.title, { color: colors.text }]}>{item.title}</Text>
+            <Text style={[styles.description, { color: colors.textSecondary }]}>
+              {item.description || 'Tidak ada deskripsi tambahan.'}
+            </Text>
+
+            <View style={[styles.infoCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+              <InfoRow icon={MapPin} label="Lokasi Kampus" value={item.location || '-'} colors={colors} />
+              <InfoRow icon={Calendar} label="Tanggal Kejadian" value={formatDate(item.dateOccurred)} colors={colors} />
+              <InfoRow
+                icon={User}
+                label="Pelapor"
+                value={[reporterName, reporterRole, reporterUnit].filter(Boolean).join(' • ')}
+                colors={colors}
+              />
+              <InfoRow icon={Phone} label="Kontak Pelapor" value={item.contactInfo || 'Hubungi via obrolan'} colors={colors} />
+            </View>
+
+            {postName ? (
+              <View style={[styles.custodyCard, { borderColor: colors.borderStrong, backgroundColor: colors.surfaceCard }]}>
+                <View style={styles.custodyHeader}>
+                  <Shield size={16} color={colors.text} strokeWidth={2} />
+                  <Text style={[styles.custodyTitle, { color: colors.text }]}>Status Penitipan Pos Satpam</Text>
+                </View>
+                <Text style={[styles.custodyName, { color: colors.text }]}>{postName}</Text>
+                <Text style={[styles.custodyMeta, { color: colors.textSecondary }]}>
+                  {item.storageLockerNumber ? `Loker: ${item.storageLockerNumber}` : 'Loker belum ditetapkan'}
+                  {item.securityReceivedBy ? ` • Petugas: ${item.securityReceivedBy}` : ''}
+                </Text>
+              </View>
+            ) : null}
+
+            {isOwner && item.status === 'resolved' && item.claimValidation?.id ? (
+              <TouchableOpacity
+                onPress={handleOpenBast}
+                style={[styles.secondaryBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surfaceSubtle }]}
+              >
+                <FileCheck2 size={18} color={colors.text} strokeWidth={2} />
+                <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Lihat Ringkasan BAST Klaim</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {isOwner && item.status === 'active' ? (
+              <View style={styles.actionRow}>
+                <TouchableOpacity
+                  onPress={() => router.push(`/item/edit/${item.id}`)}
+                  style={[styles.secondaryBtn, { flex: 1, borderColor: colors.borderStrong }]}
+                >
+                  <Pencil size={16} color={colors.text} strokeWidth={2} />
+                  <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Edit</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleCancelReport}
+                  disabled={busyAction}
+                  style={[styles.primaryBtn, { flex: 1, backgroundColor: colors.surfaceDark }]}
+                >
+                  <Ban size={16} color={colors.textInverse} strokeWidth={2} />
+                  <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Batalkan</Text>
+                </TouchableOpacity>
+              </View>
+            ) : !isOwner && item.status === 'active' ? (
+              <TouchableOpacity
+                onPress={handleOpenChat}
+                disabled={busyAction}
+                style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+              >
+                {busyAction ? (
+                  <ActivityIndicator size="small" color={colors.textInverse} />
+                ) : (
+                  <>
+                    <MessageSquare size={18} color={colors.textInverse} strokeWidth={2} />
+                    <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>
+                      {isAuthenticated ? 'Hubungi Pelapor / Klaim' : 'Masuk untuk Hubungi Pelapor'}
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            ) : null}
+          </ScrollView>
         )}
       </View>
-    </SafeAreaView>
+
+      <Modal visible={bastModal} transparent animationType="fade" onRequestClose={() => setBastModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBastModal(false)} />
+          <View style={[styles.modalCard, { backgroundColor: colors.surfaceCard, borderColor: colors.border }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>Berita Acara Serah Terima (BAST)</Text>
+              <TouchableOpacity onPress={() => setBastModal(false)} hitSlop={10}>
+                <X size={20} color={colors.text} strokeWidth={2} />
+              </TouchableOpacity>
+            </View>
+            {bastLoading ? (
+              <View style={{ padding: 24, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={colors.text} />
+              </View>
+            ) : (
+              <View style={styles.bastBody}>
+                <Text style={[styles.bastRow, { color: colors.text }]}>
+                  Penerima / Pengklaim: {bastData?.claimerName || '-'}
+                </Text>
+                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
+                  Identitas (NIM/NIP): {bastData?.claimerNim || '-'}
+                </Text>
+                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
+                  Kontak: {bastData?.claimerContact || '-'}
+                </Text>
+                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
+                  Tanggal Selesai: {formatDate(bastData?.validatedAt || bastData?.createdAt)}
+                </Text>
+                {bastData?.notes ? (
+                  <Text style={[styles.bastNotes, { color: colors.textSecondary }]}>Catatan: {bastData.notes}</Text>
+                ) : null}
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+function InfoRow({ icon: Icon, label, value, colors }) {
+  return (
+    <View style={styles.infoRow}>
+      <Icon size={15} color={colors.textMuted} strokeWidth={2} />
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.infoLabel, { color: colors.textMuted }]}>{label}</Text>
+        <Text style={[styles.infoValue, { color: colors.text }]}>{value}</Text>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  centerContainer: {
-    flex: 1,
+  root: { flex: 1 },
+  topSafe: { paddingHorizontal: SPACING.md, paddingBottom: 14 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 6 },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: RADII.full,
+    backgroundColor: '#171717',
+    borderWidth: 1,
+    borderColor: '#262626',
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
   },
-  loadingText: {
-    marginTop: 10,
-    color: '#64748B',
-  },
-  navbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-  },
-  backButton: {
-    padding: 6,
-    borderRadius: 8,
-  },
-  navTitle: {
-    color: '#0F172A',
-    fontSize: 16,
-    fontWeight: '700',
+  headerTitle: { ...TYPOGRAPHY.title, color: '#FFFFFF' },
+  headerCode: { ...TYPOGRAPHY.mono, color: '#A3A3A3', marginTop: 2 },
+  sheet: {
     flex: 1,
-    textAlign: 'center',
-    marginHorizontal: 8,
+    borderTopLeftRadius: RADII.sheet,
+    borderTopRightRadius: RADII.sheet,
+    overflow: 'hidden',
   },
-  scrollContent: {
-    paddingBottom: 110,
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.lg, gap: 12 },
+  errText: { ...TYPOGRAPHY.body, textAlign: 'center' },
+  content: { padding: SPACING.md, paddingBottom: 40, gap: 14 },
+  mediaBox: {
+    height: 220,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
-  heroImage: {
-    width: '100%',
-    height: 250,
-    backgroundColor: '#E2E8F0',
-  },
-  heroPlaceholder: {
-    width: '100%',
-    height: 180,
+  mediaImg: { width: '100%', height: '100%' },
+  mediaPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
+    padding: SPACING.lg,
+    gap: 6,
   },
-  lostPlaceholder: {
-    backgroundColor: '#FEF2F2',
-  },
-  foundPlaceholder: {
-    backgroundColor: '#ECFDF5',
-  },
-  heroPlaceholderText: {
-    color: '#94A3B8',
-    fontSize: 13,
-    marginTop: 8,
-    fontWeight: '500',
-  },
-  mainInfo: {
-    padding: 16,
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 12,
-  },
-  typeBadge: {
+  placeholderTitle: { ...TYPOGRAPHY.title, textAlign: 'center' },
+  placeholderSub: { ...TYPOGRAPHY.caption, textAlign: 'center' },
+  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  badge: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 6,
+    borderRadius: RADII.full,
     borderWidth: 1,
   },
-  lostBadge: {
-    backgroundColor: '#FEE2E2',
-    borderColor: '#FECACA',
-  },
-  foundBadge: {
-    backgroundColor: '#DCFCE7',
-    borderColor: '#BBF7D0',
-  },
-  typeBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.3,
-  },
-  lostBadgeText: {
-    color: '#DC2626',
-  },
-  foundBadgeText: {
-    color: '#16A34A',
-  },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  activeBadge: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-  },
-  activeText: {
-    color: '#2563EB',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  resolvedBadge: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  resolvedText: {
-    color: '#065F46',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  categoryBadge: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  categoryBadgeText: {
-    color: '#64748B',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#0F172A',
-    lineHeight: 28,
-    marginBottom: 6,
-  },
-  dateRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  date: {
-    fontSize: 12,
-    color: '#94A3B8',
-  },
+  badgeText: { ...TYPOGRAPHY.micro },
+  title: { ...TYPOGRAPHY.heading },
+  description: { ...TYPOGRAPHY.body, lineHeight: 22 },
   infoCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
+    padding: 14,
+    borderRadius: RADII.md,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 2,
+    gap: 12,
   },
-  cardHeaderRow: {
+  infoRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  infoLabel: { ...TYPOGRAPHY.micro },
+  infoValue: { ...TYPOGRAPHY.bodySemiBold, marginTop: 1 },
+  custodyCard: {
+    padding: 14,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    gap: 4,
+  },
+  custodyHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  custodyTitle: { ...TYPOGRAPHY.captionBold },
+  custodyName: { ...TYPOGRAPHY.bodySemiBold, marginTop: 2 },
+  custodyMeta: { ...TYPOGRAPHY.caption },
+  actionRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  primaryBtn: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 6,
-  },
-  infoLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#64748B',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  infoValue: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0F172A',
-  },
-  descriptionValue: {
-    fontSize: 14,
-    color: '#334155',
-    lineHeight: 22,
-  },
-  reporterCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  reporterCardTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#64748B',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginBottom: 10,
-  },
-  reporterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EFF6FF',
     justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#BFDBFE',
-    marginRight: 12,
+    gap: 8,
   },
-  reporterDetails: {
+  primaryBtnText: { ...TYPOGRAPHY.bodySemiBold },
+  secondaryBtn: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  secondaryBtnText: { ...TYPOGRAPHY.bodySemiBold },
+  modalBackdrop: {
     flex: 1,
-  },
-  reporterName: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  reporterPhone: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 24,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-  },
-  actionBtn: {
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
     justifyContent: 'center',
-    flexDirection: 'row',
+    padding: SPACING.md,
   },
-  chatBtn: {
-    backgroundColor: '#2563EB',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
+  modalCard: {
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
-  btnContent: {
+  modalHeader: {
+    padding: SPACING.md,
+    borderBottomWidth: 1,
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
   },
-  chatBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  resolveBtn: {
-    backgroundColor: '#16A34A',
-  },
-  reactivateBtn: {
-    backgroundColor: '#2563EB',
-  },
-  actionBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
+  modalTitle: { ...TYPOGRAPHY.title, flex: 1 },
+  bastBody: { padding: SPACING.md, gap: 8 },
+  bastRow: { ...TYPOGRAPHY.body },
+  bastNotes: { ...TYPOGRAPHY.caption, marginTop: 4 },
 });
