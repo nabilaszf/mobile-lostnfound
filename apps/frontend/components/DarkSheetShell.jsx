@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
 import { Wifi, WifiOff } from 'lucide-react-native';
 import { useNetworkSync } from '../services/networkSyncContext';
 import { QueueSheetModal } from './QueueSheetModal';
 import { useAppTheme } from '../constants/theme';
 
+/**
+ * design.md §2.4 — Outer Dark Header Frame + Floating White Rounded Sheet.
+ * Header gelap #050505 dengan radial glow putih halus di bagian atas (SVG),
+ * berisi judul layar di kiri + pil Online/Offline & pil Antrean: N di kanan.
+ */
 export function DarkSheetShell({ title, subtitle, rightExtra = null, children }) {
   const { colors, typography, radii } = useAppTheme();
   const { isOnline, queue } = useNetworkSync();
@@ -13,7 +19,21 @@ export function DarkSheetShell({ title, subtitle, rightExtra = null, children })
 
   return (
     <SafeAreaView edges={['top']} style={[styles.outer, { backgroundColor: colors.outerFrame }]}>
-      <View style={[styles.glowBar, { backgroundColor: colors.outerGlow }]} />
+      <Svg
+        pointerEvents="none"
+        style={styles.glow}
+        viewBox="0 0 400 150"
+        preserveAspectRatio="none"
+      >
+        <Defs>
+          <RadialGradient id="topGlow" cx="50%" cy="0%" rx="50%" ry="100%">
+            <Stop offset="0" stopColor="#FFFFFF" stopOpacity="0.16" />
+            <Stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
+          </RadialGradient>
+        </Defs>
+        <Ellipse cx="200" cy="0" rx="200" ry="150" fill="url(#topGlow)" />
+      </Svg>
+
       <View style={styles.header}>
         <View style={{ flex: 1, marginRight: 10 }}>
           <Text style={[typography.header, { color: colors.primaryText }]} numberOfLines={1}>
@@ -47,10 +67,11 @@ export function DarkSheetShell({ title, subtitle, rightExtra = null, children })
             onPress={() => setQueueOpen(true)}
             accessibilityRole="button"
             accessibilityLabel={`Buka antrean sinkronisasi, ${queue.length} item`}
+            activeOpacity={0.8}
             style={[
               styles.queuePill,
               {
-                minHeight: 40,
+                minHeight: 30,
                 backgroundColor: queue.length > 0 ? '#FFFFFF' : '#171717',
                 borderColor: queue.length > 0 ? '#FFFFFF' : '#262626',
                 borderRadius: radii.pill,
@@ -90,14 +111,12 @@ export function DarkSheetShell({ title, subtitle, rightExtra = null, children })
 
 const styles = StyleSheet.create({
   outer: { flex: 1, position: 'relative' },
-  glowBar: {
+  glow: {
     position: 'absolute',
     top: 0,
-    left: '15%',
-    right: '15%',
-    height: 2,
-    borderBottomLeftRadius: 8,
-    borderBottomRightRadius: 8,
+    left: 0,
+    right: 0,
+    height: 150,
   },
   header: {
     flexDirection: 'row',
@@ -112,7 +131,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderWidth: 1,
   },
   queuePill: {

@@ -17,8 +17,17 @@ import { useAuth } from '../../services/authContext';
 import { DarkSheetShell } from '../../components/DarkSheetShell';
 import { OfflineCacheBanner } from '../../components/OfflineCacheBanner';
 
+function formatClock(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 export default function ChatsScreen() {
-  const { colors } = useAppTheme();
+  const { colors, typography } = useAppTheme();
   const router = useRouter();
   const { isAuthenticated, token, user } = useAuth();
 
@@ -32,6 +41,7 @@ export default function ChatsScreen() {
     async (isRefresh = false) => {
       if (!isAuthenticated || !token) {
         setLoading(false);
+        setRooms([]);
         return;
       }
       if (isRefresh) setRefreshing(true);
@@ -41,7 +51,7 @@ export default function ChatsScreen() {
       try {
         const res = await api.getChatRoomsCached(token);
         setRooms(Array.isArray(res?.data) ? res.data : []);
-        setCacheSavedAt(res?.fromCache ? res.savedAt : null);
+        setCacheSavedAt(res?.isFromCache ? res.savedAt : null);
       } catch (err) {
         setError(err?.message || 'Gagal memuat daftar obrolan.');
       } finally {
@@ -58,34 +68,24 @@ export default function ChatsScreen() {
     }, [loadRooms])
   );
 
-  const formatTime = (iso) => {
-    if (!iso) return '';
-    try {
-      return new Date(iso).toLocaleTimeString('id-ID', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return '';
-    }
-  };
-
   return (
-    <DarkSheetShell title="Obrolan" subtitle="Koordinasi pengembalian barang via HTTP">
+    <DarkSheetShell title="Obrolan" subtitle="Koordinasi pengembalian barang">
       {!isAuthenticated ? (
         <View style={styles.center}>
-          <View style={[styles.iconBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
-            <Lock size={24} color={colors.text} strokeWidth={1.8} />
+          <View
+            style={[styles.iconBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}
+          >
+            <Lock size={24} color={colors.textPrimary} strokeWidth={1.8} />
           </View>
-          <Text style={[styles.stateTitle, { color: colors.text }]}>Masuk Diperlukan</Text>
-          <Text style={[styles.stateDesc, { color: colors.textMuted }]}>
+          <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary }]}>Masuk Diperlukan</Text>
+          <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, textAlign: 'center', lineHeight: 19 }]}>
             Masuk dengan akun Anda untuk melihat dan membalas obrolan klaim barang.
           </Text>
           <TouchableOpacity
             onPress={() => router.push('/(auth)/login')}
-            style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+            style={[styles.primaryBtn, { backgroundColor: colors.primaryBg }]}
           >
-            <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Masuk Akun</Text>
+            <Text style={[TYPOGRAPHY.captionBold, { color: colors.primaryText }]}>Masuk Akun</Text>
           </TouchableOpacity>
         </View>
       ) : (
@@ -95,34 +95,45 @@ export default function ChatsScreen() {
           ListHeaderComponent={cacheSavedAt ? <OfflineCacheBanner savedAt={cacheSavedAt} /> : null}
           contentContainerStyle={styles.listContent}
           refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => loadRooms(true)}
-              tintColor={colors.text}
-            />
+            <RefreshControl refreshing={refreshing} onRefresh={() => loadRooms(true)} tintColor={colors.textPrimary} />
           }
           ListEmptyComponent={
             loading ? (
               <View style={styles.center}>
-                <ActivityIndicator size="large" color={colors.text} />
+                <ActivityIndicator size="large" color={colors.textPrimary} />
               </View>
             ) : error ? (
-              <View style={[styles.stateCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
-                <Text style={[styles.stateTitle, { color: colors.text }]}>Gagal Memuat</Text>
-                <Text style={[styles.stateDesc, { color: colors.textMuted }]}>{error}</Text>
+              <View
+                style={[
+                  styles.statePanel,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    borderColor: colors.borderFocus,
+                    borderLeftWidth: 4,
+                  },
+                ]}
+              >
+                <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary }]}>Gagal Memuat</Text>
+                <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, textAlign: 'center' }]}>
+                  {error}
+                </Text>
                 <TouchableOpacity
                   onPress={() => loadRooms()}
-                  style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+                  style={[styles.primaryBtn, { backgroundColor: colors.primaryBg }]}
                 >
-                  <RefreshCw size={15} color={colors.textInverse} strokeWidth={2} />
-                  <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Muat Ulang</Text>
+                  <RefreshCw size={15} color={colors.primaryText} strokeWidth={2} />
+                  <Text style={[TYPOGRAPHY.captionBold, { color: colors.primaryText }]}>Muat Ulang</Text>
                 </TouchableOpacity>
               </View>
             ) : (
-              <View style={[styles.stateCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+              <View
+                style={[styles.statePanel, { backgroundColor: colors.surfaceMuted, borderColor: colors.borderHairline }]}
+              >
                 <MessageSquare size={26} color={colors.textMuted} strokeWidth={1.8} />
-                <Text style={[styles.stateTitle, { color: colors.text }]}>Belum ada percakapan</Text>
-                <Text style={[styles.stateDesc, { color: colors.textMuted }]}>
+                <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary, textAlign: 'center' }]}>
+                  Belum ada percakapan
+                </Text>
+                <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, textAlign: 'center', lineHeight: 18 }]}>
                   Buka salah satu laporan di Katalog lalu tekan Hubungi Pelapor untuk memulai obrolan.
                 </Text>
               </View>
@@ -134,11 +145,12 @@ export default function ChatsScreen() {
             const st = getMonoStatusMeta(itemStatus);
             const isReporter = item.ownerId === user?.id || item.reporterId === user?.id;
             const counterpart =
-              item.otherUser?.name ||
               item.otherUser?.fullName ||
+              item.otherUser?.name ||
               (isReporter ? item.claimerName : item.reporterName) ||
               'Civitas Kampus';
-            const lastMsgObj = item.lastMessage && typeof item.lastMessage === 'object' ? item.lastMessage : null;
+            const lastMsgObj =
+              item.lastMessage && typeof item.lastMessage === 'object' ? item.lastMessage : null;
             const previewText = lastMsgObj
               ? lastMsgObj.message
               : typeof item.lastMessage === 'string'
@@ -150,27 +162,47 @@ export default function ChatsScreen() {
               <TouchableOpacity
                 onPress={() => router.push(`/chat/${item.id}`)}
                 activeOpacity={0.78}
-                style={[styles.roomCard, { backgroundColor: colors.surfaceCard, borderColor: colors.border }]}
+                accessibilityRole="button"
+                style={[
+                  styles.roomCard,
+                  { backgroundColor: colors.canvas, borderColor: colors.borderHairline },
+                ]}
               >
                 <View style={styles.roomTop}>
-                  <Text style={[styles.roomItemTitle, { color: colors.text }]} numberOfLines={1}>
-                    {itemTitle || `Laporan #${String(item.itemId || '').slice(0, 8)}`}
+                  <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.textPrimary, flex: 1 }]} numberOfLines={1}>
+                    {/* Tanpa foto, tampilkan nama barang — tanpa kode. */}
+                    {itemTitle || 'Laporan Barang'}
                   </Text>
-                  <Text style={[styles.roomTime, { color: colors.textMuted }]}>
-                    {formatTime(timeIso)}
+                  <Text style={[TYPOGRAPHY.bodyTabular, { color: colors.textMuted, fontSize: 12 }]}>
+                    {formatClock(timeIso)}
                   </Text>
                 </View>
                 <View style={styles.roomMid}>
-                  <Text style={[styles.roomCounterpart, { color: colors.textSecondary }]} numberOfLines={1}>
+                  <Text style={[TYPOGRAPHY.caption, { color: colors.textSecondary, flex: 1 }]} numberOfLines={1}>
                     {counterpart}
                   </Text>
                   {itemStatus ? (
-                    <View style={[styles.badge, { backgroundColor: st.bg, borderColor: st.border }]}>
-                      <Text style={[styles.badgeText, { color: st.text }]}>{st.label}</Text>
+                    <View
+                      style={[
+                        styles.badge,
+                        { backgroundColor: st.bg, borderColor: st.border, borderStyle: st.borderStyle },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          TYPOGRAPHY.micro,
+                          {
+                            color: st.text,
+                            textDecorationLine: st.strike ? 'line-through' : 'none',
+                          },
+                        ]}
+                      >
+                        {st.label}
+                      </Text>
                     </View>
                   ) : null}
                 </View>
-                <Text style={[styles.roomPreview, { color: colors.textMuted }]} numberOfLines={1}>
+                <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, marginTop: 2 }]} numberOfLines={1}>
                   {previewText || 'Ketuk untuk membuka percakapan'}
                 </Text>
               </TouchableOpacity>
@@ -184,7 +216,13 @@ export default function ChatsScreen() {
 
 const styles = StyleSheet.create({
   listContent: { padding: SPACING.md, paddingBottom: 110, gap: 10 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.xl, gap: 10 },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING.xl,
+    gap: 10,
+  },
   iconBox: {
     width: 56,
     height: 56,
@@ -193,16 +231,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stateCard: {
+  statePanel: {
     marginTop: 12,
     padding: 24,
-    borderRadius: RADII.lg,
+    borderRadius: RADII.md,
     borderWidth: 1,
     alignItems: 'center',
     gap: 8,
   },
-  stateTitle: { ...TYPOGRAPHY.title, textAlign: 'center' },
-  stateDesc: { ...TYPOGRAPHY.caption, textAlign: 'center', lineHeight: 19 },
   primaryBtn: {
     minHeight: MIN_TOUCH_SIZE,
     borderRadius: RADII.full,
@@ -213,7 +249,6 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 6,
   },
-  primaryBtnText: { ...TYPOGRAPHY.bodySemiBold },
   roomCard: {
     padding: 14,
     borderRadius: RADII.md,
@@ -221,11 +256,6 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   roomTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  roomItemTitle: { ...TYPOGRAPHY.bodySemiBold, flex: 1 },
-  roomTime: { ...TYPOGRAPHY.bodyTabular, fontSize: 12 },
   roomMid: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  roomCounterpart: { ...TYPOGRAPHY.caption, flex: 1 },
   badge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: RADII.full, borderWidth: 1 },
-  badgeText: { ...TYPOGRAPHY.micro },
-  roomPreview: { ...TYPOGRAPHY.caption, marginTop: 2 },
 });

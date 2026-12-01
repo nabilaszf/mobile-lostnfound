@@ -10,6 +10,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -37,6 +38,19 @@ import { useAuth } from '../../services/authContext';
 import { useToast } from '../../services/toastContext';
 import { OfflineCacheBanner } from '../../components/OfflineCacheBanner';
 
+function formatDate(iso) {
+  if (!iso) return '-';
+  try {
+    return new Date(iso).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    });
+  } catch {
+    return String(iso).slice(0, 10);
+  }
+}
+
 export default function ItemDetailScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
@@ -60,7 +74,7 @@ export default function ItemDetailScreen() {
     try {
       const res = await api.getItemByIdCached(id);
       setItem(res?.data || null);
-      setCacheSavedAt(res?.fromCache ? res.savedAt : null);
+      setCacheSavedAt(res?.isFromCache ? res.savedAt : null);
     } catch (err) {
       setError(err?.message || 'Gagal memuat detail laporan.');
     } finally {
@@ -74,10 +88,21 @@ export default function ItemDetailScreen() {
     }, [loadItem])
   );
 
-  const isOwner = Boolean(user?.id && (item?.userId === user.id || item?.reporter?.id === user.id));
+  const isOwner = Boolean(
+    user?.id && (item?.userId === user.id || item?.reporter?.id === user.id)
+  );
   const photoUrl = resolveMediaUrl(item?.imageUrl);
   const typeMeta = getMonoTypeMeta(item?.type);
   const statusMeta = getMonoStatusMeta(item?.status);
+
+  const reporterName = item?.reporter?.fullName || item?.reporter?.name || item?.reporterName || 'Civitas Kampus';
+  const reporterRole = item?.reporter?.userType || item?.reporterUserType;
+  const reporterUnit = item?.reporter?.facultyOrUnit || item?.reporter?.unit || item?.reporterUnit;
+  const postObj = item?.securityPost || null;
+  const postName = postObj?.postName || item?.securityPostName;
+
+  const contactDigits = String(item?.contactInfo || '').replace(/\D/g, '');
+  const hasPhoneContact = contactDigits.length >= 8;
 
   const handleOpenChat = async () => {
     if (!isAuthenticated || !token) {
@@ -87,7 +112,7 @@ export default function ItemDetailScreen() {
     setBusyAction(true);
     try {
       const res = await api.findOrCreateRoom(item.id, token);
-      const roomId = res?.data?.id || res?.data?.roomId;
+      const roomId = res?.id || res?.roomId || res?.data?.id || res?.data?.roomId;
       if (roomId) router.push(`/chat/${roomId}`);
       else showToast('Ruang obrolan tidak ditemukan.', 'error');
     } catch (err) {
@@ -124,13 +149,16 @@ export default function ItemDetailScreen() {
   };
 
   const handleOpenBast = async () => {
-    const claimId = item?.claimValidation?.id;
-    if (!claimId || !token) return;
+    const claimId = item?.claimValidation?.id || item?.claimId;
+    if (!claimId || !token) {
+      showToast('Ringkasan BAST belum tersedia untuk laporan ini.', 'info');
+      return;
+    }
     setBastModal(true);
     setBastLoading(true);
     try {
       const res = await api.getClaimById(claimId, token);
-      setBastData(res?.data || null);
+      setBastData(res?.data || res || null);
     } catch (err) {
       showToast(err?.message || 'Gagal memuat ringkasan BAST.', 'error');
       setBastModal(false);
@@ -139,66 +167,89 @@ export default function ItemDetailScreen() {
     }
   };
 
-  const formatDate = (iso) => {
-    if (!iso) return '-';
-    try {
-      return new Date(iso).toLocaleDateString('id-ID', {
-        day: '2-digit',
-        month: 'long',
-        year: 'numeric',
-      });
-    } catch {
-      return String(iso).slice(0, 10);
-    }
+  const openWhatsApp = () => {
+    const url = `https://wa.me/${contactDigits}`;
+    Linking.openURL(url).catch(() => showToast('Tidak dapat membuka WhatsApp.', 'error'));
   };
 
-  const postName = item?.securityPost?.name || item?.securityPostName;
-  const reporterName = item?.reporter?.name || item?.reporterName || 'Civitas Kampus';
-  const reporterRole = item?.reporter?.userType || item?.reporterUserType;
-  const reporterUnit = item?.reporter?.unit || item?.reporterUnit;
+  const openDialer = () => {
+    Linking.openURL(`tel:${contactDigits}`).catch(() => showToast('Tidak dapat membuka panggilan.', 'error'));
+  };
+  // Aturan pengguna: barang TANPA foto -> header menampilkan NAMA barang, bukan kode #id.
+  const headerSub = photoUrl && item?.id ? `#${String(item.id).slice(0, 8).toUpperCase()}` : item?.title || '';
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.surfaceDark }]}>
+    <View style={[styles.root, { backgroundColor: colors.outerFrame }]}>
       <SafeAreaView edges={['top']} style={styles.topSafe}>
         <View style={styles.headerRow}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={styles.backBtn}
+            hitSlop={8}
+            accessibilityLabel="Kembali"
+          >
             <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle} numberOfLines={1}>Detail Laporan</Text>
-            <Text style={styles.headerCode}>#{String(id || '').slice(0, 8).toUpperCase()}</Text>
+            <Text style={[TYPOGRAPHY.title, { color: '#FFFFFF' }]} numberOfLines={1}>
+              Detail Laporan
+            </Text>
+            {headerSub ? (
+              <Text
+                style={[
+                  photoUrl ? TYPOGRAPHY.mono : TYPOGRAPHY.caption,
+                  { color: '#A3A3A3', marginTop: 2 },
+                ]}
+                numberOfLines={1}
+              >
+                {headerSub}
+              </Text>
+            ) : null}
           </View>
         </View>
       </SafeAreaView>
 
-      <View style={[styles.sheet, { backgroundColor: colors.surfaceCard }]}>
+      <View
+        style={[
+          styles.sheet,
+          {
+            backgroundColor: colors.canvas,
+            borderTopLeftRadius: RADII.sheet,
+            borderTopRightRadius: RADII.sheet,
+          },
+        ]}
+      >
         {loading ? (
           <View style={styles.center}>
-            <ActivityIndicator size="large" color={colors.text} />
+            <ActivityIndicator size="large" color={colors.textPrimary} />
           </View>
         ) : error || !item ? (
           <View style={styles.center}>
-            <Text style={[styles.errText, { color: colors.textMuted }]}>{error || 'Laporan tidak ditemukan.'}</Text>
+            <Text style={[TYPOGRAPHY.body, { color: colors.textMuted, textAlign: 'center' }]}>
+              {error || 'Laporan tidak ditemukan.'}
+            </Text>
             <TouchableOpacity
               onPress={loadItem}
-              style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+              style={[styles.primaryBtn, { backgroundColor: colors.primaryBg }]}
             >
-              <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Muat Ulang</Text>
+              <Text style={[TYPOGRAPHY.captionBold, { color: colors.primaryText }]}>Muat Ulang</Text>
             </TouchableOpacity>
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
             {cacheSavedAt ? <OfflineCacheBanner savedAt={cacheSavedAt} /> : null}
 
-            <View style={[styles.mediaBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
+            <View
+              style={[styles.mediaBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}
+            >
               {photoUrl ? (
                 <Image source={{ uri: photoUrl }} style={styles.mediaImg} resizeMode="cover" />
               ) : (
                 <View style={styles.mediaPlaceholder}>
-                  <Text style={[styles.placeholderTitle, { color: colors.text }]} numberOfLines={3}>
+                  <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary, textAlign: 'center' }]} numberOfLines={3}>
                     {item.title}
                   </Text>
-                  <Text style={[styles.placeholderSub, { color: colors.textMuted }]}>
+                  <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, textAlign: 'center' }]}>
                     Tidak ada lampiran foto
                   </Text>
                 </View>
@@ -207,56 +258,113 @@ export default function ItemDetailScreen() {
 
             <View style={styles.badgeRow}>
               <View style={[styles.badge, { backgroundColor: typeMeta.bg, borderColor: typeMeta.border }]}>
-                <Text style={[styles.badgeText, { color: typeMeta.text }]}>{typeMeta.label}</Text>
+                <Text style={[TYPOGRAPHY.micro, { color: typeMeta.text }]}>{typeMeta.label}</Text>
               </View>
-              <View style={[styles.badge, { backgroundColor: statusMeta.bg, borderColor: statusMeta.border }]}>
-                <Text style={[styles.badgeText, { color: statusMeta.text }]}>{statusMeta.label}</Text>
+              <View
+                style={[
+                  styles.badge,
+                  {
+                    backgroundColor: statusMeta.bg,
+                    borderColor: statusMeta.border,
+                    borderStyle: statusMeta.borderStyle,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    TYPOGRAPHY.micro,
+                    { color: statusMeta.text, textDecorationLine: statusMeta.strike ? 'line-through' : 'none' },
+                  ]}
+                >
+                  {statusMeta.label}
+                </Text>
               </View>
               {item.category ? (
-                <View style={[styles.badge, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
-                  <Text style={[styles.badgeText, { color: colors.textSecondary }]}>{item.category}</Text>
+                <View style={[styles.badge, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}>
+                  <Text style={[TYPOGRAPHY.micro, { color: colors.textSecondary }]}>{item.category}</Text>
                 </View>
               ) : null}
             </View>
 
-            <Text style={[styles.title, { color: colors.text }]}>{item.title}</Text>
-            <Text style={[styles.description, { color: colors.textSecondary }]}>
+            <Text style={[TYPOGRAPHY.heading, { color: colors.textPrimary, fontSize: 18 }]}>{item.title}</Text>
+            <Text style={[TYPOGRAPHY.body, { color: colors.textSecondary, lineHeight: 22 }]}>
               {item.description || 'Tidak ada deskripsi tambahan.'}
             </Text>
 
-            <View style={[styles.infoCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
-              <InfoRow icon={MapPin} label="Lokasi Kampus" value={item.location || '-'} colors={colors} />
-              <InfoRow icon={Calendar} label="Tanggal Kejadian" value={formatDate(item.dateOccurred)} colors={colors} />
+            <View style={[styles.infoCard, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}>
+              <InfoRow icon={MapPin} label="LOKASI KEJADIAN" value={item.location || '-'} colors={colors} />
+              <InfoRow icon={Calendar} label="DILAPORKAN" value={formatDate(item.createdAt)} colors={colors} tabular />
               <InfoRow
                 icon={User}
-                label="Pelapor"
+                label="PELAPOR"
                 value={[reporterName, reporterRole, reporterUnit].filter(Boolean).join(' • ')}
                 colors={colors}
               />
-              <InfoRow icon={Phone} label="Kontak Pelapor" value={item.contactInfo || 'Hubungi via obrolan'} colors={colors} />
+              <InfoRow
+                icon={Phone}
+                label="KONTAK PELAPOR"
+                value={item.contactInfo || 'Hubungi via obrolan'}
+                colors={colors}
+                tabular
+              />
+              {hasPhoneContact ? (
+                <View style={styles.contactRow}>
+                  <TouchableOpacity
+                    onPress={openWhatsApp}
+                    activeOpacity={0.85}
+                    style={[styles.contactBtn, { backgroundColor: colors.primaryBg }]}
+                  >
+                    <Text style={[TYPOGRAPHY.captionBold, { color: colors.primaryText }]}>WhatsApp</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={openDialer}
+                    activeOpacity={0.85}
+                    style={[styles.contactBtn, { borderWidth: 1, borderColor: colors.borderFocus, backgroundColor: colors.canvas }]}
+                  >
+                    <Text style={[TYPOGRAPHY.captionBold, { color: colors.textPrimary }]}>Telepon</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
             </View>
 
             {postName ? (
-              <View style={[styles.custodyCard, { borderColor: colors.borderStrong, backgroundColor: colors.surfaceCard }]}>
+              <View style={[styles.custodyCard, { borderColor: colors.borderInteractive, backgroundColor: colors.canvas }]}>
                 <View style={styles.custodyHeader}>
-                  <Shield size={16} color={colors.text} strokeWidth={2} />
-                  <Text style={[styles.custodyTitle, { color: colors.text }]}>Status Penitipan Pos Satpam</Text>
+                  <Shield size={16} color={colors.textPrimary} strokeWidth={2} />
+                  <Text style={[TYPOGRAPHY.captionBold, { color: colors.textPrimary }]}>
+                    Status Penitipan Pos Satpam
+                  </Text>
                 </View>
-                <Text style={[styles.custodyName, { color: colors.text }]}>{postName}</Text>
-                <Text style={[styles.custodyMeta, { color: colors.textSecondary }]}>
+                <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.textPrimary }]}>{postName}</Text>
+                {postObj?.locationDescription ? (
+                  <Text style={[TYPOGRAPHY.caption, { color: colors.textSecondary }]}>
+                    {postObj.locationDescription}
+                  </Text>
+                ) : null}
+                <Text style={[TYPOGRAPHY.caption, { color: colors.textSecondary }]}>
                   {item.storageLockerNumber ? `Loker: ${item.storageLockerNumber}` : 'Loker belum ditetapkan'}
                   {item.securityReceivedBy ? ` • Petugas: ${item.securityReceivedBy}` : ''}
                 </Text>
+                {item.securityReceivedAt ? (
+                  <Text style={[TYPOGRAPHY.bodyTabular, { color: colors.textMuted, fontSize: 12 }]}>
+                    Diterima: {formatDate(item.securityReceivedAt)}
+                  </Text>
+                ) : null}
+                {postObj?.phoneExtension ? (
+                  <Text style={[TYPOGRAPHY.mono, { color: colors.textPrimary }]}>EXT {postObj.phoneExtension}</Text>
+                ) : null}
               </View>
             ) : null}
 
-            {isOwner && item.status === 'resolved' && item.claimValidation?.id ? (
+            {isOwner && item.status === 'resolved' && (item.claimValidation?.id || item.claimId) ? (
               <TouchableOpacity
                 onPress={handleOpenBast}
-                style={[styles.secondaryBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surfaceSubtle }]}
+                style={[styles.secondaryBtn, { borderColor: colors.borderFocus, backgroundColor: colors.surfaceSubtle }]}
               >
-                <FileCheck2 size={18} color={colors.text} strokeWidth={2} />
-                <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Lihat Ringkasan BAST Klaim</Text>
+                <FileCheck2 size={18} color={colors.textPrimary} strokeWidth={2} />
+                <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.textPrimary }]}>
+                  Lihat Ringkasan BAST Klaim
+                </Text>
               </TouchableOpacity>
             ) : null}
 
@@ -264,33 +372,39 @@ export default function ItemDetailScreen() {
               <View style={styles.actionRow}>
                 <TouchableOpacity
                   onPress={() => router.push(`/item/edit/${item.id}`)}
-                  style={[styles.secondaryBtn, { flex: 1, borderColor: colors.borderStrong }]}
+                  style={[styles.secondaryBtn, { flex: 1, borderColor: colors.borderFocus }]}
                 >
-                  <Pencil size={16} color={colors.text} strokeWidth={2} />
-                  <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Edit</Text>
+                  <Pencil size={16} color={colors.textPrimary} strokeWidth={2} />
+                  <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.textPrimary }]}>Edit</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={handleCancelReport}
                   disabled={busyAction}
-                  style={[styles.primaryBtn, { flex: 1, backgroundColor: colors.surfaceDark }]}
+                  style={[styles.primaryBtn, { flex: 1, backgroundColor: colors.primaryBg }]}
                 >
-                  <Ban size={16} color={colors.textInverse} strokeWidth={2} />
-                  <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>Batalkan</Text>
+                  {busyAction ? (
+                    <ActivityIndicator size="small" color={colors.primaryText} />
+                  ) : (
+                    <>
+                      <Ban size={16} color={colors.primaryText} strokeWidth={2} />
+                      <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.primaryText }]}>Batalkan</Text>
+                    </>
+                  )}
                 </TouchableOpacity>
               </View>
-            ) : !isOwner && item.status === 'active' ? (
+            ) : !isOwner && item.status !== 'resolved' && item.status !== 'cancelled' ? (
               <TouchableOpacity
                 onPress={handleOpenChat}
                 disabled={busyAction}
-                style={[styles.primaryBtn, { backgroundColor: colors.surfaceDark }]}
+                style={[styles.primaryBtn, { backgroundColor: colors.primaryBg }]}
               >
                 {busyAction ? (
-                  <ActivityIndicator size="small" color={colors.textInverse} />
+                  <ActivityIndicator size="small" color={colors.primaryText} />
                 ) : (
                   <>
-                    <MessageSquare size={18} color={colors.textInverse} strokeWidth={2} />
-                    <Text style={[styles.primaryBtnText, { color: colors.textInverse }]}>
-                      {isAuthenticated ? 'Hubungi Pelapor / Klaim' : 'Masuk untuk Hubungi Pelapor'}
+                    <MessageSquare size={18} color={colors.primaryText} strokeWidth={2} />
+                    <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.primaryText }]}>
+                      {isAuthenticated ? 'Hubungi / Buka Obrolan' : 'Masuk untuk Hubungi Pelapor'}
                     </Text>
                   </>
                 )}
@@ -299,37 +413,40 @@ export default function ItemDetailScreen() {
           </ScrollView>
         )}
       </View>
-
       <Modal visible={bastModal} transparent animationType="fade" onRequestClose={() => setBastModal(false)}>
         <View style={styles.modalBackdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setBastModal(false)} />
-          <View style={[styles.modalCard, { backgroundColor: colors.surfaceCard, borderColor: colors.border }]}>
-            <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>Berita Acara Serah Terima (BAST)</Text>
+          <View style={[styles.modalCard, { backgroundColor: colors.canvas, borderColor: colors.borderHairline }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}>
+              <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary, flex: 1 }]}>
+                Berita Acara Serah Terima (BAST)
+              </Text>
               <TouchableOpacity onPress={() => setBastModal(false)} hitSlop={10}>
-                <X size={20} color={colors.text} strokeWidth={2} />
+                <X size={20} color={colors.textPrimary} strokeWidth={2} />
               </TouchableOpacity>
             </View>
             {bastLoading ? (
               <View style={{ padding: 24, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={colors.text} />
+                <ActivityIndicator size="small" color={colors.textPrimary} />
               </View>
             ) : (
               <View style={styles.bastBody}>
-                <Text style={[styles.bastRow, { color: colors.text }]}>
-                  Penerima / Pengklaim: {bastData?.claimerName || '-'}
+                <Text style={[TYPOGRAPHY.body, { color: colors.textPrimary }]}>
+                  Penerima / Pengklaim: {bastData?.claimerName || bastData?.claimer?.fullName || '-'}
                 </Text>
-                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
-                  Identitas (NIM/NIP): {bastData?.claimerNim || '-'}
+                <Text style={[TYPOGRAPHY.body, { color: colors.textSecondary }]}>
+                  Identitas (NIM/NIP): {bastData?.claimerIdentity || bastData?.claimerNim || '-'}
                 </Text>
-                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
-                  Kontak: {bastData?.claimerContact || '-'}
+                <Text style={[TYPOGRAPHY.body, { color: colors.textSecondary }]}>
+                  Kontak: {bastData?.claimerContact || bastData?.claimer?.phoneNumber || '-'}
                 </Text>
-                <Text style={[styles.bastRow, { color: colors.textSecondary }]}>
+                <Text style={[TYPOGRAPHY.body, { color: colors.textSecondary }]}>
                   Tanggal Selesai: {formatDate(bastData?.validatedAt || bastData?.createdAt)}
                 </Text>
                 {bastData?.notes ? (
-                  <Text style={[styles.bastNotes, { color: colors.textSecondary }]}>Catatan: {bastData.notes}</Text>
+                  <Text style={[TYPOGRAPHY.caption, { color: colors.textSecondary, marginTop: 4 }]}>
+                    Catatan: {bastData.notes}
+                  </Text>
                 ) : null}
               </View>
             )}
@@ -340,13 +457,20 @@ export default function ItemDetailScreen() {
   );
 }
 
-function InfoRow({ icon: Icon, label, value, colors }) {
+function InfoRow({ icon: Icon, label, value, colors, tabular = false }) {
   return (
     <View style={styles.infoRow}>
       <Icon size={15} color={colors.textMuted} strokeWidth={2} />
       <View style={{ flex: 1 }}>
-        <Text style={[styles.infoLabel, { color: colors.textMuted }]}>{label}</Text>
-        <Text style={[styles.infoValue, { color: colors.text }]}>{value}</Text>
+        <Text style={[TYPOGRAPHY.micro, { color: colors.textMuted }]}>{label}</Text>
+        <Text
+          style={[
+            tabular ? TYPOGRAPHY.bodyTabular : TYPOGRAPHY.bodySemiBold,
+            { color: colors.textPrimary, marginTop: 1 },
+          ]}
+        >
+          {value}
+        </Text>
       </View>
     </View>
   );
@@ -366,8 +490,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { ...TYPOGRAPHY.title, color: '#FFFFFF' },
-  headerCode: { ...TYPOGRAPHY.mono, color: '#A3A3A3', marginTop: 2 },
   sheet: {
     flex: 1,
     borderTopLeftRadius: RADII.sheet,
@@ -375,7 +497,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.lg, gap: 12 },
-  errText: { ...TYPOGRAPHY.body, textAlign: 'center' },
   content: { padding: SPACING.md, paddingBottom: 40, gap: 14 },
   mediaBox: {
     height: 220,
@@ -391,8 +512,6 @@ const styles = StyleSheet.create({
     padding: SPACING.lg,
     gap: 6,
   },
-  placeholderTitle: { ...TYPOGRAPHY.title, textAlign: 'center' },
-  placeholderSub: { ...TYPOGRAPHY.caption, textAlign: 'center' },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   badge: {
     paddingHorizontal: 10,
@@ -400,9 +519,6 @@ const styles = StyleSheet.create({
     borderRadius: RADII.full,
     borderWidth: 1,
   },
-  badgeText: { ...TYPOGRAPHY.micro },
-  title: { ...TYPOGRAPHY.heading },
-  description: { ...TYPOGRAPHY.body, lineHeight: 22 },
   infoCard: {
     padding: 14,
     borderRadius: RADII.md,
@@ -410,18 +526,21 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   infoRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  infoLabel: { ...TYPOGRAPHY.micro },
-  infoValue: { ...TYPOGRAPHY.bodySemiBold, marginTop: 1 },
+  contactRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  contactBtn: {
+    minHeight: 40,
+    borderRadius: RADII.full,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   custodyCard: {
     padding: 14,
     borderRadius: RADII.md,
     borderWidth: 1,
     gap: 4,
   },
-  custodyHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  custodyTitle: { ...TYPOGRAPHY.captionBold },
-  custodyName: { ...TYPOGRAPHY.bodySemiBold, marginTop: 2 },
-  custodyMeta: { ...TYPOGRAPHY.caption },
+  custodyHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
   actionRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
   primaryBtn: {
     minHeight: MIN_TOUCH_SIZE,
@@ -432,7 +551,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  primaryBtnText: { ...TYPOGRAPHY.bodySemiBold },
   secondaryBtn: {
     minHeight: MIN_TOUCH_SIZE,
     borderRadius: RADII.full,
@@ -443,10 +561,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  secondaryBtnText: { ...TYPOGRAPHY.bodySemiBold },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: 'rgba(5,5,5,0.55)',
     justifyContent: 'center',
     padding: SPACING.md,
   },
@@ -462,8 +579,5 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  modalTitle: { ...TYPOGRAPHY.title, flex: 1 },
   bastBody: { padding: SPACING.md, gap: 8 },
-  bastRow: { ...TYPOGRAPHY.body },
-  bastNotes: { ...TYPOGRAPHY.caption, marginTop: 4 },
 });

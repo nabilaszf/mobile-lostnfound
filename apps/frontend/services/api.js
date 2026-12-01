@@ -86,7 +86,8 @@ export async function apiRequest(endpoint, options = {}, token = null, config = 
 }
 
 /**
- * Cache fallback ONLY on NetworkException; never hides 401/403/404/409/422 errors.
+ * Fallback cache HANYA saat NetworkException (design.md §4).
+ * Error 401/403/404/409/422 TIDAK PERNAH ditutupi cache.
  */
 export async function readWithCache(cacheKey, fetcher) {
   try {
@@ -133,9 +134,7 @@ export async function compressImageUnder500KB(uri) {
 }
 
 export async function uploadItemImage(localUri, token, precompressed = null) {
-  const compressed = precompressed?.blob
-    ? precompressed
-    : await compressImageUnder500KB(localUri);
+  const compressed = precompressed?.blob ? precompressed : await compressImageUnder500KB(localUri);
 
   if (compressed.size > MAX_UPLOAD_BYTES) {
     throw new ValidationException('Ukuran foto melebihi batas maksimal 5 MB.');
@@ -179,7 +178,6 @@ export async function uploadItemImage(localUri, token, precompressed = null) {
 
   return publicUrl;
 }
-
 export const api = {
   checkHealth: () => apiRequest('/health', { method: 'GET' }, null, { isRoot: true }),
 
@@ -210,11 +208,12 @@ export const api = {
 
   getItems: async (params = {}) => {
     const qp = new URLSearchParams();
-    if (params.type) qp.append('type', params.type);
+    if (params.type && params.type !== 'all') qp.append('type', params.type);
     if (params.status && params.status !== 'all') qp.append('status', params.status);
     if (params.category && params.category !== 'Semua') qp.append('category', params.category);
-    if (params.location) qp.append('location', params.location);
+    if (params.location && params.location !== 'Semua') qp.append('location', params.location);
     if (params.securityPostId) qp.append('securityPostId', params.securityPostId);
+    if (params.userId) qp.append('userId', String(params.userId));
     if (params.search && params.search.trim()) qp.append('search', params.search.trim());
     if (params.dateFrom) qp.append('dateFrom', params.dateFrom);
     if (params.dateTo) qp.append('dateTo', params.dateTo);
@@ -230,7 +229,7 @@ export const api = {
   },
 
   getItemsCached: (params = {}) => {
-    const key = `items_${params.type || 'all'}_${params.status || 'all'}_${params.category || 'all'}_${params.search || ''}_p${params.page || 1}`;
+    const key = `items_${params.type || 'all'}_${params.status || 'all'}_${params.category || 'all'}_${params.location || 'all'}_${params.userId || 'me'}_${params.search || ''}_p${params.page || 1}`;
     return readWithCache(key, () => api.getItems(params));
   },
 

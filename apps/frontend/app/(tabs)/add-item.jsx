@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
-import { Lock } from 'lucide-react-native';
+import { Lock, PlusCircle } from 'lucide-react-native';
 import { useAuth } from '../../services/authContext';
 import { useAppTheme, RADII, MIN_TOUCH_SIZE, TYPOGRAPHY, SPACING } from '../../constants/theme';
 import { DarkSheetShell } from '../../components/DarkSheetShell';
@@ -16,19 +16,21 @@ export default function AddItemScreen() {
     <DarkSheetShell title="Buat Laporan" subtitle="Laporkan barang hilang atau temuan di kampus">
       {!isAuthenticated ? (
         <View style={styles.authGate}>
-          <View style={[styles.iconBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.border }]}>
-            <Lock size={24} color={colors.text} strokeWidth={1.8} />
+          <View
+            style={[styles.iconBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}
+          >
+            <Lock size={24} color={colors.textPrimary} strokeWidth={1.8} />
           </View>
-          <Text style={[styles.gateTitle, { color: colors.text }]}>Masuk Diperlukan</Text>
-          <Text style={[styles.gateDesc, { color: colors.textMuted }]}>
+          <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary }]}>Masuk Diperlukan</Text>
+          <Text style={[TYPOGRAPHY.caption, { color: colors.textMuted, textAlign: 'center', lineHeight: 19 }]}>
             Masuk dengan akun civitas kampus untuk melaporkan barang hilang atau temuan.
           </Text>
           <TouchableOpacity
             onPress={() => router.push('/(auth)/login')}
             activeOpacity={0.82}
-            style={[styles.loginBtn, { backgroundColor: colors.surfaceDark }]}
+            style={[styles.loginBtn, { backgroundColor: colors.primaryBg }]}
           >
-            <Text style={[styles.loginBtnText, { color: colors.textInverse }]}>Masuk Akun</Text>
+            <Text style={[TYPOGRAPHY.captionBold, { color: colors.primaryText }]}>Masuk Akun</Text>
           </TouchableOpacity>
         </View>
       ) : (
@@ -61,14 +63,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 4,
   },
-  gateTitle: {
-    ...TYPOGRAPHY.title,
-  },
-  gateDesc: {
-    ...TYPOGRAPHY.caption,
-    textAlign: 'center',
-    lineHeight: 20,
-  },
   loginBtn: {
     minHeight: MIN_TOUCH_SIZE,
     borderRadius: RADII.full,
@@ -76,8 +70,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 8,
-  },
-  loginBtnText: {
-    ...TYPOGRAPHY.bodySemiBold,
   },
 });

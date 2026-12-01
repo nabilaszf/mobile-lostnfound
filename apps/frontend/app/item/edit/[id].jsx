@@ -22,7 +22,8 @@ export default function EditItemScreen() {
     api
       .getItemById(id)
       .then((res) => {
-        if (active) setItem(res?.data || null);
+        // api.getItemById sudah meng-unwrap envelope { success, data } -> objek item.
+        if (active) setItem(res || null);
       })
       .catch((err) => {
         if (active) setError(err?.message || 'Gagal memuat data laporan.');
@@ -36,32 +37,45 @@ export default function EditItemScreen() {
   }, [id]);
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.surfaceDark }]}>
+    <View style={[styles.root, { backgroundColor: colors.outerFrame }]}>
       <SafeAreaView edges={['top']} style={styles.topSafe}>
         <View style={styles.headerRow}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
             <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>Edit Laporan</Text>
-            <Text style={styles.headerCode}>#{String(id || '').slice(0, 8).toUpperCase()}</Text>
+            <Text style={[TYPOGRAPHY.title, { color: '#FFFFFF' }]}>Edit Laporan</Text>
+            <Text style={[TYPOGRAPHY.caption, { color: '#A3A3A3', marginTop: 1 }]} numberOfLines={1}>
+              {item?.title || 'Memuat data laporan...'}
+            </Text>
           </View>
         </View>
       </SafeAreaView>
 
-      <View style={[styles.sheet, { backgroundColor: colors.surfaceCard }]}>
+      <View
+        style={[
+          styles.sheet,
+          {
+            backgroundColor: colors.canvas,
+            borderTopLeftRadius: RADII.sheet,
+            borderTopRightRadius: RADII.sheet,
+          },
+        ]}
+      >
         {loading ? (
           <View style={styles.center}>
-            <ActivityIndicator size="large" color={colors.text} />
+            <ActivityIndicator size="large" color={colors.textPrimary} />
           </View>
         ) : error || !item ? (
           <View style={styles.center}>
-            <Text style={[styles.errText, { color: colors.textMuted }]}>{error || 'Laporan tidak ditemukan.'}</Text>
+            <Text style={[TYPOGRAPHY.body, { color: colors.textMuted, textAlign: 'center' }]}>
+              {error || 'Laporan tidak ditemukan.'}
+            </Text>
             <TouchableOpacity
               onPress={() => router.back()}
-              style={[styles.backAction, { backgroundColor: colors.surfaceDark }]}
+              style={[styles.backAction, { backgroundColor: colors.primaryBg }]}
             >
-              <Text style={{ color: colors.textInverse, ...TYPOGRAPHY.bodySemiBold }}>Kembali</Text>
+              <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.primaryText }]}>Kembali</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -91,16 +105,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { ...TYPOGRAPHY.title, color: '#FFFFFF' },
-  headerCode: { ...TYPOGRAPHY.mono, color: '#A3A3A3', marginTop: 2 },
   sheet: {
     flex: 1,
     borderTopLeftRadius: RADII.sheet,
     borderTopRightRadius: RADII.sheet,
     overflow: 'hidden',
   },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.lg, gap: 12 },
-  errText: { ...TYPOGRAPHY.body, textAlign: 'center' },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING.lg,
+    gap: 12,
+  },
   backAction: {
     minHeight: MIN_TOUCH_SIZE,
     borderRadius: RADII.full,

@@ -5,8 +5,13 @@ import { BASE_ORIGIN } from '../services/api';
 import { getMonoStatusMeta, getMonoTypeMeta, resolveMediaUrl } from '../constants/lostNFound';
 import { useAppTheme } from '../constants/theme';
 
+/**
+ * design.md §5.2 — Anatomi Kartu Barang.
+ * Aturan foto: bila barang TIDAK memiliki foto, kode #id TIDAK ditampilkan —
+ * kartu cukup menampilkan nama barang (placeholder + judul).
+ */
 export const ItemCard = ({ item, onPress }) => {
-  const { colors, typography, radii } = useAppTheme();
+  const { colors, typography } = useAppTheme();
   const typeMeta = getMonoTypeMeta(item.type);
   const statusMeta = getMonoStatusMeta(item.status);
   const imageUri = resolveMediaUrl(item.imageUrl || item.image_url, BASE_ORIGIN);
@@ -14,11 +19,21 @@ export const ItemCard = ({ item, onPress }) => {
   const postName = item.securityPostName || item.securityPost?.postName;
   const lockerNo = item.storageLockerNumber;
   const reporterName = item.reporterName || item.reporter?.fullName;
-  const shortId = item.id ? `#${String(item.id).slice(0, 8)}` : '';
 
-  const dateText = createdAt
-    ? new Date(createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })
-    : 'Hari ini';
+  let dateText = '';
+  if (createdAt) {
+    try {
+      dateText = new Date(createdAt).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      dateText = '';
+    }
+  }
+
+  const shortId = item.id ? `#${String(item.id).slice(0, 8)}` : '';
 
   return (
     <TouchableOpacity
@@ -31,19 +46,14 @@ export const ItemCard = ({ item, onPress }) => {
         {
           backgroundColor: colors.canvas,
           borderColor: colors.borderHairline,
-          borderRadius: radii.md,
+          borderRadius: 12,
           opacity: item.status === 'cancelled' ? 0.72 : 1,
         },
       ]}
     >
       <View style={styles.topRow}>
         <View style={styles.badges}>
-          <View
-            style={[
-              styles.badge,
-              { backgroundColor: typeMeta.bg, borderColor: typeMeta.border },
-            ]}
-          >
+          <View style={[styles.badge, { backgroundColor: typeMeta.bg, borderColor: typeMeta.border }]}>
             <Text style={[typography.label, { color: typeMeta.text, fontSize: 11 }]}>
               {typeMeta.label}
             </Text>
@@ -74,7 +84,9 @@ export const ItemCard = ({ item, onPress }) => {
           </View>
         </View>
 
-        <Text style={[typography.mono, { color: colors.textMuted }]}>{shortId}</Text>
+        {imageUri && shortId ? (
+          <Text style={[typography.mono, { color: colors.textMuted }]}>{shortId}</Text>
+        ) : null}
       </View>
 
       <View style={styles.middleRow}>
