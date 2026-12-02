@@ -10,6 +10,7 @@ import {
   Image,
   Alert,
   Platform,
+  Pressable,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Camera, Image as ImageIcon, X, Check, WifiOff, AlertCircle } from 'lucide-react-native';
@@ -20,6 +21,7 @@ import { NetworkException, ValidationException } from '../services/errors';
 import { useAuth } from '../services/authContext';
 import { useNetworkSync } from '../services/networkSyncContext';
 import { useToast } from '../services/toastContext';
+import { FullImagePreview } from '../components/FullImagePreview';
 
 const SPECIFIC_LOCATIONS = CAMPUS_LOCATIONS.filter((l) => l !== 'Lainnya (Isi Manual)');
 
@@ -52,6 +54,7 @@ export function ItemReportForm({
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [queuedNotice, setQueuedNotice] = useState(null);
+  const [previewVisible, setPreviewVisible] = useState(false);
 
   const pickImage = async (fromCamera = false) => {
     try {
@@ -122,6 +125,23 @@ export function ItemReportForm({
     });
     setQueuedNotice(queued?.client_ref || null);
     return queued;
+  };
+
+  // Kosongkan form setelah laporan baru berhasil dibuat —
+  // saat user kembali ke tab Lapor, form sudah bersih (anti submit ganda).
+  const resetForm = () => {
+    if (isEdit) return;
+    setType('found');
+    setTitle('');
+    setCategory(REPORT_CATEGORIES[0]);
+    setDescription('');
+    setLocation(SPECIFIC_LOCATIONS[0]);
+    setContactInfo(user?.phoneNumber || user?.phone || '');
+    setLocalImage(null);
+    setExistingImageUrl(null);
+    setImageRemoved(false);
+    setQueuedNotice(null);
+    setFieldErrors({});
   };
 
   const executeSubmit = async (skipPhoto = false) => {
@@ -196,6 +216,7 @@ export function ItemReportForm({
         : await api.createItem(payload, token);
 
       showToast(isEdit ? 'Laporan berhasil diperbarui.' : 'Laporan berhasil dipublikasikan.', 'success');
+      if (!isEdit) resetForm();
       if (onSuccess) onSuccess(res?.data || res || null);
     } catch (err) {
       if (err instanceof ValidationException) {
@@ -391,7 +412,9 @@ export function ItemReportForm({
       <Text style={[styles.label, { color: colors.textPrimary }]}>Foto Barang (Maks. 5 MB, Opsional)</Text>
       {previewUri ? (
         <View style={[styles.previewCard, { borderColor: colors.borderHairline }]}>
-          <Image source={{ uri: previewUri }} style={styles.previewImg} resizeMode="cover" />
+          <Pressable onPress={() => setPreviewVisible(true)} style={styles.previewImg}>
+            <Image source={{ uri: previewUri }} style={styles.previewImg} resizeMode="cover" />
+          </Pressable>
           <TouchableOpacity
             onPress={() => {
               setLocalImage(null);
@@ -446,6 +469,12 @@ export function ItemReportForm({
           </Text>
         )}
       </TouchableOpacity>
+      <FullImagePreview
+        visible={previewVisible}
+        uri={previewUri}
+        title={title || 'Foto Barang'}
+        onClose={() => setPreviewVisible(false)}
+      />
     </ScrollView>
   );
 }

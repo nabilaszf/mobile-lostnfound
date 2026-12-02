@@ -26,6 +26,7 @@ import {
   Ban,
   FileCheck2,
   X,
+  Maximize2,
 } from 'lucide-react-native';
 import { useAppTheme, SPACING, RADII, MIN_TOUCH_SIZE, TYPOGRAPHY } from '../../constants/theme';
 import {
@@ -37,6 +38,7 @@ import { api } from '../../services/api';
 import { useAuth } from '../../services/authContext';
 import { useToast } from '../../services/toastContext';
 import { OfflineCacheBanner } from '../../components/OfflineCacheBanner';
+import { FullImagePreview } from '../../components/FullImagePreview';
 
 function formatDate(iso) {
   if (!iso) return '-';
@@ -67,6 +69,7 @@ export default function ItemDetailScreen() {
   const [bastModal, setBastModal] = useState(false);
   const [bastLoading, setBastLoading] = useState(false);
   const [bastData, setBastData] = useState(null);
+  const [previewVisible, setPreviewVisible] = useState(false);
 
   const loadItem = useCallback(async () => {
     setLoading(true);
@@ -175,6 +178,12 @@ export default function ItemDetailScreen() {
   const openDialer = () => {
     Linking.openURL(`tel:${contactDigits}`).catch(() => showToast('Tidak dapat membuka panggilan.', 'error'));
   };
+  // Kembali ke layar sebelumnya; fallback ke katalog bila riwayat navigasi kosong.
+  const handleBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)');
+  };
+
   // Aturan pengguna: barang TANPA foto -> header menampilkan NAMA barang, bukan kode #id.
   const headerSub = photoUrl && item?.id ? `#${String(item.id).slice(0, 8).toUpperCase()}` : item?.title || '';
 
@@ -183,7 +192,7 @@ export default function ItemDetailScreen() {
       <SafeAreaView edges={['top']} style={styles.topSafe}>
         <View style={styles.headerRow}>
           <TouchableOpacity
-            onPress={() => router.back()}
+            onPress={handleBack}
             style={styles.backBtn}
             hitSlop={8}
             accessibilityLabel="Kembali"
@@ -243,7 +252,13 @@ export default function ItemDetailScreen() {
               style={[styles.mediaBox, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderHairline }]}
             >
               {photoUrl ? (
-                <Image source={{ uri: photoUrl }} style={styles.mediaImg} resizeMode="cover" />
+                <Pressable onPress={() => setPreviewVisible(true)} style={styles.mediaPress}>
+                  <Image source={{ uri: photoUrl }} style={styles.mediaImg} resizeMode="cover" />
+                  <View style={styles.zoomPill} pointerEvents="none">
+                    <Maximize2 size={13} color="#FFFFFF" strokeWidth={2} />
+                    <Text style={[TYPOGRAPHY.micro, { color: '#FFFFFF' }]}>Lihat</Text>
+                  </View>
+                </Pressable>
               ) : (
                 <View style={styles.mediaPlaceholder}>
                   <Text style={[TYPOGRAPHY.title, { color: colors.textPrimary, textAlign: 'center' }]} numberOfLines={3}>
@@ -453,6 +468,12 @@ export default function ItemDetailScreen() {
           </View>
         </View>
       </Modal>
+      <FullImagePreview
+        visible={previewVisible}
+        uri={photoUrl}
+        title={item?.title}
+        onClose={() => setPreviewVisible(false)}
+      />
     </View>
   );
 }
@@ -505,6 +526,19 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   mediaImg: { width: '100%', height: '100%' },
+  mediaPress: { width: '100%', height: '100%' },
+  zoomPill: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(5, 5, 5, 0.72)',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
   mediaPlaceholder: {
     flex: 1,
     alignItems: 'center',

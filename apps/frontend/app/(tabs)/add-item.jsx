@@ -37,7 +37,9 @@ export default function AddItemScreen() {
         <ItemReportForm
           mode="create"
           onSuccess={(created) => {
-            if (created?.id) router.replace(`/item/${created.id}`);
+            // push (bukan replace) agar riwayat navigasi tetap ada —
+            // tombol kembali di layar detail tetap berfungsi.
+            if (created?.id) router.push(`/item/${created.id}`);
             else router.replace('/(tabs)');
           }}
         />

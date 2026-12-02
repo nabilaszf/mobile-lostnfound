@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Keyboard,
   Platform,
+  Dimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -21,6 +22,9 @@ import { useNetworkSync } from '../../services/networkSyncContext';
 import { useToast } from '../../services/toastContext';
 
 const POLL_INTERVAL_MS = 6000; // design.md §5.5 — polling HTTP saat room aktif (5–8s)
+
+// Lebar maksimal kolom konten chat — di tablet/layar lebar, konten tetap proporsional.
+const CHAT_MAX_WIDTH = 720;
 
 function formatClock(iso) {
   if (!iso) return '';
@@ -46,23 +50,52 @@ export default function ChatRoomScreen() {
   const [sending, setSending] = useState(false);
   const [locked, setLocked] = useState(false);
   const [draft, setDraft] = useState('');
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [keyboardPad, setKeyboardPad] = useState(0);
   const listRef = useRef(null);
+  const keyboardVisibleRef = useRef(false);
+  const lastKbHeightRef = useRef(0);
+  // Tinggi window terakhir saat keyboard TERTUTUP — acuan mendeteksi apakah device
+  // ikut mengecilkan window saat keyboard muncul (adjustResize) atau tidak (edge-to-edge).
+  const closedWindowHRef = useRef(Dimensions.get('window').height);
 
-  // ——— Keyboard avoidance manual (aman untuk Android edge-to-edge & iOS) ———
-  // Dengan edge-to-edge, window TIDAK di-resize oleh keyboard (adjustResize tidak
-  // berlaku), sehingga composer harus diangkat manual memakai tinggi keyboard.
+  // ——— Keyboard avoidance ADAPTIF per device ———
+  // • Device yang me-resize window (adjustResize): window sudah menyempit sebesar
+  //   keyboard -> tidak butuh padding tambahan.
+  // • Device edge-to-edge (window tidak berubah): composer perlu diangkat setinggi keyboard.
+  // Perhitungan dipantau ulang setiap perubahan ukuran window agar selalu pas di HP maupun tablet.
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
 
-    const showSub = Keyboard.addListener(showEvent, (e) => {
-      const h = e?.endCoordinates?.height || 0;
-      setKeyboardHeight(h > 0 ? h : 0);
+    const computePad = () => {
+      const shrink = Math.max(0, closedWindowHRef.current - Dimensions.get('window').height);
+      return Math.max(0, lastKbHeightRef.current - shrink);
+    };
+
+    const dimSub = Dimensions.addEventListener('change', ({ window }) => {
+      if (keyboardVisibleRef.current) {
+        setKeyboardPad(computePad());
+      } else {
+        closedWindowHRef.current = window.height;
+      }
     });
-    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardHeight(0));
+
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      lastKbHeightRef.current = e?.endCoordinates?.height || 0;
+      keyboardVisibleRef.current = true;
+      setKeyboardVisible(true);
+      setKeyboardPad(computePad());
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      keyboardVisibleRef.current = false;
+      closedWindowHRef.current = Dimensions.get('window').height;
+      setKeyboardVisible(false);
+      setKeyboardPad(0);
+    });
 
     return () => {
+      dimSub?.remove();
       showSub.remove();
       hideSub.remove();
     };
@@ -70,7 +103,7 @@ export default function ChatRoomScreen() {
 
   // Saat keyboard muncul, daftar pesan ikut digulir agar pesan terakhir tetap terlihat.
   useEffect(() => {
-    if (keyboardHeight > 0) {
+    if (keyboardVisible) {
       const t = setTimeout(() => {
         try {
           listRef.current?.scrollToEnd({ animated: true });
@@ -80,7 +113,7 @@ export default function ChatRoomScreen() {
       }, 120);
       return () => clearTimeout(t);
     }
-  }, [keyboardHeight]);
+  }, [keyboardVisible, keyboardPad]);
 
   const loadMessages = useCallback(
     async (silent = false) => {
@@ -156,13 +189,19 @@ export default function ChatRoomScreen() {
     }
   };
 
-  // Bawah composer: tinggi keyboard saat aktif, atau safe-area (nav bar/home indicator) saat tertutup.
-  const composerBottomPad = keyboardHeight > 0 ? keyboardHeight : insets.bottom;
+  // Bawah composer: tinggi keyboard tersisa saat aktif, atau safe-area saat tertutup.
+  const composerBottomPad = keyboardVisible ? keyboardPad : insets.bottom;
+
+  // Kembali ke daftar obrolan; fallback bila riwayat navigasi kosong.
+  const handleBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)/chats');
+  };
   return (
     <View style={[styles.root, { backgroundColor: colors.outerFrame }]}>
       <SafeAreaView edges={['top']} style={styles.topSafe}>
         <View style={styles.headerRow}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn} hitSlop={8}>
+          <TouchableOpacity onPress={handleBack} style={styles.iconBtn} hitSlop={8}>
             <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
@@ -251,7 +290,7 @@ export default function ChatRoomScreen() {
           />
         )}
 
-        {/* Composer: paddingBottom mengikuti tinggi keyboard agar selalu terlihat. */}
+        {/* Composer: paddingBottom adaptif per device — mengikuti keyboard/safe-area. */}
         <View
           style={[
             styles.composerSafe,
@@ -334,7 +373,14 @@ const styles = StyleSheet.create({
   },
   sheet: { flex: 1, overflow: 'hidden' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  msgList: { padding: SPACING.md, gap: 10, flexGrow: 1 },
+  msgList: {
+    padding: SPACING.md,
+    gap: 10,
+    flexGrow: 1,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: CHAT_MAX_WIDTH,
+  },
   sysWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 6 },
   sysLine: { flex: 1, height: 1 },
   bubbleRow: { flexDirection: 'row' },
@@ -348,7 +394,14 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   composerSafe: { borderTopWidth: 1, paddingHorizontal: SPACING.sm, paddingTop: SPACING.sm },
-  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  composerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: CHAT_MAX_WIDTH,
+  },
   input: {
     flex: 1,
     minHeight: MIN_TOUCH_SIZE,
@@ -374,5 +427,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     borderWidth: 1,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: CHAT_MAX_WIDTH,
   },
 });

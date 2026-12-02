@@ -12,6 +12,12 @@ export default function EditItemScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
 
+  // Kembali ke layar sebelumnya; fallback bila riwayat navigasi kosong.
+  const handleBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)');
+  };
+
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -40,7 +46,7 @@ export default function EditItemScreen() {
     <View style={[styles.root, { backgroundColor: colors.outerFrame }]}>
       <SafeAreaView edges={['top']} style={styles.topSafe}>
         <View style={styles.headerRow}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+          <TouchableOpacity onPress={handleBack} style={styles.backBtn} hitSlop={8}>
             <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
@@ -72,7 +78,7 @@ export default function EditItemScreen() {
               {error || 'Laporan tidak ditemukan.'}
             </Text>
             <TouchableOpacity
-              onPress={() => router.back()}
+              onPress={handleBack}
               style={[styles.backAction, { backgroundColor: colors.primaryBg }]}
             >
               <Text style={[TYPOGRAPHY.bodySemiBold, { color: colors.primaryText }]}>Kembali</Text>
@@ -83,7 +89,12 @@ export default function EditItemScreen() {
             mode="edit"
             itemId={item.id}
             initialData={item}
-            onSuccess={() => router.replace(`/item/${item.id}`)}
+            onSuccess={() => {
+              // Kembali ke layar detail — datanya dimuat ulang otomatis saat layar
+              // kembali fokus (useFocusEffect), tanpa menumpuk salinan detail baru.
+              if (router.canGoBack()) router.back();
+              else router.replace(`/item/${item.id}`);
+            }}
           />
         )}
       </View>

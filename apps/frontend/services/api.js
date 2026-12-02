@@ -1,4 +1,5 @@
 import * as ImageManipulator from 'expo-image-manipulator';
+import * as FileSystem from 'expo-file-system/legacy';
 import { resolveMediaUrl } from '../constants/lostNFound';
 import {
   mapHttpError,
@@ -113,16 +114,17 @@ export async function compressImageUnder500KB(uri) {
     { width: 800, compress: 0.35 },
   ];
 
-  let latest = { uri, size: 0, blob: null };
+  let latest = { uri, size: 0 };
   for (const step of attempts) {
     const manipulated = await ImageManipulator.manipulateAsync(
       uri,
       [{ resize: { width: step.width } }],
       { compress: step.compress, format: ImageManipulator.SaveFormat.JPEG }
     );
-    const blob = await (await fetch(manipulated.uri)).blob();
-    latest = { uri: manipulated.uri, size: blob.size, blob };
-    if (blob.size <= TARGET_COMPRESSED_BYTES) return latest;
+    // Ukuran file dibaca langsung dari disk (getInfoAsync) — tanpa fetch Blob.
+    const info = await FileSystem.getInfoAsync(manipulated.uri);
+    latest = { uri: manipulated.uri, size: info?.size || 0 };
+    if (latest.size > 0 && latest.size <= TARGET_COMPRESSED_BYTES) return latest;
   }
 
   if (latest.size > MAX_UPLOAD_BYTES) {
@@ -134,7 +136,7 @@ export async function compressImageUnder500KB(uri) {
 }
 
 export async function uploadItemImage(localUri, token, precompressed = null) {
-  const compressed = precompressed?.blob ? precompressed : await compressImageUnder500KB(localUri);
+  const compressed = precompressed?.uri ? precompressed : await compressImageUnder500KB(localUri);
 
   if (compressed.size > MAX_UPLOAD_BYTES) {
     throw new ValidationException('Ukuran foto melebihi batas maksimal 5 MB.');
@@ -161,23 +163,28 @@ export async function uploadItemImage(localUri, token, precompressed = null) {
     throw new NetworkException('Server tidak mengembalikan URL unggah yang valid.');
   }
 
+  // PUT biner via expo-file-system uploadAsync — jauh lebih andal di Android/iOS
+  // dibanding fetch + Blob body (rawan "Network request failed").
   let putRes;
   try {
-    putRes = await fetch(uploadUrl, {
-      method: 'PUT',
+    putRes = await FileSystem.uploadAsync(uploadUrl, compressed.uri, {
+      httpMethod: 'PUT',
+      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
       headers: { 'Content-Type': contentType },
-      body: compressed.blob,
     });
   } catch {
     throw new NetworkException('Gagal mengunggah foto karena jaringan terputus.');
   }
 
-  if (!putRes.ok) {
-    throw mapHttpError(putRes.status, { error: `Upload foto gagal (HTTP ${putRes.status})` });
+  if (!putRes || putRes.status < 200 || putRes.status >= 300) {
+    throw mapHttpError(putRes?.status || 500, {
+      error: `Upload foto gagal (HTTP ${putRes?.status || '?'})`,
+    });
   }
 
   return publicUrl;
 }
+
 export const api = {
   checkHealth: () => apiRequest('/health', { method: 'GET' }, null, { isRoot: true }),
 
@@ -232,6 +239,9 @@ export const api = {
     const key = `items_${params.type || 'all'}_${params.status || 'all'}_${params.category || 'all'}_${params.location || 'all'}_${params.userId || 'me'}_${params.search || ''}_p${params.page || 1}`;
     return readWithCache(key, () => api.getItems(params));
   },
+
+  // Dipakai ItemReportForm lewat api.uploadItemImage — fungsi upload foto barang.
+  uploadItemImage,
 
   getItemById: async (id) => {
     const res = await apiRequest(`/items/${id}`, { method: 'GET' });
